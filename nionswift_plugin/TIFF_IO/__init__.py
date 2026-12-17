@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import typing
+import urllib.parse
 
 # third party libraries
 import numpy
@@ -30,6 +31,33 @@ _ = gettext.gettext
 
 
 NION_TAG = 'nion.1'
+
+# the key of the free-form metadata, except for hardware_source, which is stored under NION_TAG. the key is separate so that a
+# version of this module which doesn't know it still reads the file. the value is JSON, encoded by encode_metadata.
+NION_METADATA_TAG = 'nion.metadata.1'
+
+
+def encode_metadata(metadata: typing.Mapping[str, typing.Any]) -> str:
+    """Return the metadata as JSON text without backslashes, for the ImageJ description.
+
+    Versions of tifffile differ in whether they escape a backslash in the description, so text with one may not be readable by
+    another version. A backslash, and the percent sign which marks an encoded character, are percent encoded.
+
+    A NumPy value is converted to a Python value, and another value which JSON doesn't support is converted to text. A key which
+    JSON doesn't support is left out, with its value.
+    """
+    # typing.Any, since the metadata is free-form.
+    def convert_value(value: typing.Any) -> typing.Any:
+        return value.tolist() if isinstance(value, (numpy.generic, numpy.ndarray)) else str(value)
+
+    # a script may put any value or key into the metadata, and it must not make the export fail.
+    return json.dumps(metadata, default=convert_value, skipkeys=True).replace("%", "%25").replace("\\", "%5C")
+
+
+def decode_metadata(text: str) -> dict[str, typing.Any]:
+    """Return the metadata which encode_metadata encoded as the text."""
+    # typing.Any and dict, since the metadata is free-form and is read from JSON.
+    return typing.cast(dict[str, typing.Any], json.loads(urllib.parse.unquote(text)))
 
 
 class TIFFIODelegateBase:
@@ -49,6 +77,7 @@ class TIFFIODelegateBase:
         timestamp: typing.Optional[datetime.datetime] = None
         data_descriptor: typing.Optional[DataAndMetadata.DataDescriptor] = None
         metadata: typing.Optional[dict[str, typing.Any]] = None
+        free_form_metadata = dict[str, typing.Any]()
         # Imagej axes names
         images: typing.Optional[typing.Any] = None
         channels: typing.Optional[typing.Any] = None
@@ -76,6 +105,8 @@ class TIFFIODelegateBase:
                 if imagej_metadata:
                     if imagej_metadata.get(NION_TAG) is not None:
                         data_element_dict = json.loads(imagej_metadata[NION_TAG])
+                    if imagej_metadata.get(NION_METADATA_TAG) is not None:
+                        free_form_metadata = decode_metadata(imagej_metadata[NION_METADATA_TAG])
                     unit = imagej_metadata.get('unit')
                     images = imagej_metadata.get('images')
                     channels = imagej_metadata.get('channels')
@@ -210,6 +241,8 @@ class TIFFIODelegateBase:
         if data_element_dict is not None:
             dimensional_calibrations, intensity_calibration, timestamp, data_descriptor, metadata = (
                                                        self.__create_data_info_objects_from_data_element_dict(data_element_dict))
+        if free_form_metadata:
+            metadata = free_form_metadata | (metadata or dict())
         # remove calibrations if their number is wrong
         if dimensional_calibrations is not None and len(dimensional_calibrations) != len(data_shape):
             dimensional_calibrations = None
@@ -281,12 +314,6 @@ class TIFFIODelegateBase:
                                                                 metadata, timestamp, data_descriptor)
         return typing.cast(DataAndMetadata.DataAndMetadata, data_and_metadata)
 
-    def write_data_item(self, data_item: typing.Any, file_path: str, extension: str) -> None:
-        self.write_data_item_stream(data_item, file_path)
-
-    def write_data_item_stream(self, data_item: typing.Any, stream: str) -> None:
-        pass
-
     def __create_data_info_objects_from_data_element_dict(self, metadata_dict: dict[str, typing.Any]) -> typing.Tuple[typing.Optional[typing.List[Calibration.Calibration]], typing.Optional[Calibration.Calibration], typing.Optional[datetime.datetime], typing.Optional[DataAndMetadata.DataDescriptor], typing.Optional[dict[str, typing.Any]]]:
         dimensional_calibrations: typing.Optional[list[Calibration.Calibration]] = None
         intensity_calibration: typing.Optional[Calibration.Calibration] = None
@@ -325,8 +352,9 @@ class TIFFIODelegate_Baseline(TIFFIODelegateBase):
             return True
         return False
 
-    def write_data_item_stream(self, data_item: typing.Any, stream: str) -> None:
-        self.write_data_and_metadata_stream(data_item.display_xdata, stream)
+    # Nion Swift calls this method in preference to write_data_and_metadata. it gives access to the data as displayed.
+    def write_data_item(self, data_item: typing.Any, file_path: str, extension: str) -> None:
+        self.write_data_and_metadata_stream(data_item.display_xdata, file_path)
 
     def write_data_and_metadata_stream(self, data_and_metadata: DataAndMetadata.DataAndMetadata, stream: str | io.BytesIO) -> None:
         data = data_and_metadata.data
@@ -365,8 +393,9 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
         # return data_and_metadata.is_data_2d or data_and_metadata.is_data_1d or data_and_metadata.is_data_3d
         return len(data_and_metadata.data_shape) < 5
 
-    def write_data_item_stream(self, data_item: typing.Any, stream: str) -> None:
-        self.write_data_and_metadata_stream(data_item.xdata, stream)
+    # Nion Swift adds the provenance to the metadata which it passes to this method. the data item doesn't have it.
+    def write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file_path: str, extension: str) -> None:
+        self.write_data_and_metadata_stream(data_and_metadata, file_path)
 
     def write_data_and_metadata_stream(self, data_and_metadata: DataAndMetadata.DataAndMetadata, stream: str | io.BytesIO) -> None:
         data = data_and_metadata.data
@@ -379,6 +408,9 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
         metadata_dict = self.__extract_data_element_dict_from_data_and_metadata(data_and_metadata)
         if self._include_nion_metadata: # just there for automated tests, see __init__ for details.
             tifffile_metadata[NION_TAG] = json.dumps(metadata_dict)
+            # NION_TAG holds hardware_source, so leave it out.
+            if free_form_metadata := {key: value for key, value in data_and_metadata.metadata.items() if key != "hardware_source"}:
+                tifffile_metadata[NION_METADATA_TAG] = encode_metadata(free_form_metadata)
 
         if data is not None:
             data_shape = data.shape

@@ -140,6 +140,29 @@ class TestTIFFIOClass(unittest.TestCase):
                 xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
                 self.assertTrue(numpy.array_equal(d, xdata_r.data))
 
+    def test_imagej_keeps_all_metadata(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        metadata = {"hardware_source": {"a": 1}, "instrument": {"high_tension": 100000}, "provenance": {"original_data_item_title": "50% \\ \"5 \N{GREEK SMALL LETTER MU}m\""}}
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = str(pathlib.Path(directory) / "data.tif")
+            io_delegate.write_data_and_metadata(DataAndMetadata.new_data_and_metadata(numpy.zeros((16, 16), numpy.float32), metadata=metadata), file_path, "tif")
+            self.assertEqual(metadata, io_delegate.read_data_and_metadata("tif", file_path).metadata)
+
+    def test_encoded_metadata_has_no_backslash(self) -> None:
+        # versions of tifffile differ in how they write a backslash, so the installed version alone can't show the problem.
+        metadata = {"title": "50% \\ \"5 \N{GREEK SMALL LETTER MU}m\" %5C"}
+        text = TIFF_IO.encode_metadata(metadata)
+        self.assertNotIn("\\", text)
+        self.assertEqual(metadata, TIFF_IO.decode_metadata(text))
+
+    def test_imagej_exports_metadata_which_is_not_json(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        metadata = {"instrument": {"defocus": numpy.float32(1.5), "date": datetime.date(2026, 1, 2)}}
+        b = io.BytesIO()
+        io_delegate.write_data_and_metadata_stream(DataAndMetadata.new_data_and_metadata(numpy.zeros((16, 16), numpy.float32), metadata=metadata), b)
+        b.seek(0)
+        self.assertEqual({"defocus": 1.5, "date": "2026-01-02"}, io_delegate.read_data_and_metadata_from_stream(b).metadata["instrument"])
+
     def test_baseline_produces_proper_data_types(self) -> None:
         io_delegate = TIFF_IO.TIFFIODelegate_Baseline(API())
         for t in (numpy.int16, numpy.uint16, numpy.int32, numpy.uint32, numpy.int64, numpy.uint64, numpy.float32, numpy.float64):
