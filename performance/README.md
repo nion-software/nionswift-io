@@ -8,6 +8,7 @@ conventions of the performance scripts of nionswift, in its `performance` direct
 | Script | Measures |
 |---|---|
 | `dm_export.py` | Exporting a spectrum image, a 2D spectrum, a 4D data item and a complex image of 2048 MB each, stored in HDF5, to DM5 and DM4: the time, and the peak memory which each export allocates |
+| `dm_import.py` | Importing DM5 and DM4 files of a spectrum image, a 2D spectrum, a 4D data item and a complex image of 2048 MB each into a project: the time, and the peak memory which each import allocates |
 
 The comment at the top of each script describes its work and its standard case in more detail.
 
@@ -30,9 +31,9 @@ script:
     | Date | Machine | Software | Label | Options | Measurement | Samples | Median ms | P90 ms | IQR ms | Peak memory MiB |
     |---|---|---|---|---|---|---|---|---|---|---|
 
-Peak memory is the median of the most memory which the allocations of an export hold at once, as Python's `tracemalloc`
-traces it. It includes the arrays of numpy, but not memory which a library allocates itself, such as the buffers of
-HDF5. The script measures it in a second, untimed export, since tracing slows allocations.
+Peak memory is the median of the most memory which the allocations of an export or an import hold at once, as Python's
+`tracemalloc` traces it. It includes the arrays of numpy, but not memory which a library allocates itself, such as the
+buffers of HDF5. The scripts measure it in a second, untimed export or import, since tracing slows allocations.
 
 Run each script three times and record all three rows. Compare rows only when they come from the same machine, script
 revision, options and measurement. To compare two branches, alternate them for three rounds and label each run with its
