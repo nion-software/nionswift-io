@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import itertools
+import math
 import struct
 import logging
 import re
@@ -43,6 +44,7 @@ size_type = "L"
 TAG_TYPE_ARRAY = 20
 TAG_TYPE_DATA = 21
 MAX_CHUNK_ITEMS = 64 * 1024 * 1024  # Max number of items for a single chunk of the chunked data writer
+MAX_MOVED_CHUNK_BYTES = 128 * 1024 * 1024  # Max number of bytes for a chunk whose axes the chunked data writer moves
 
 
 def get_from_file(f: typing.BinaryIO, stype: str) -> typing.Any:
@@ -620,10 +622,26 @@ class DataChunkWriter:
     Tries to avoid writing large chunks of data at once so that memory usage is minimized.
 
     The 64MB chunk size is a heuristic.
+
+    The data is read only by indexing, one chunk at a time, so it may also be an array stored in a file, such as an h5py dataset.
+    If dimension_count is greater than the number of dimensions of the data, axes of length 1 are inserted in front of the data's axes to reach it.
+    If move_axis is provided, the axis at its first element is then moved to its second element, as numpy.moveaxis does.
     """
 
-    def __init__(self, data: numpy.typing.NDArray[typing.Any]) -> None:
+    def __init__(self, data: numpy.typing.NDArray[typing.Any], move_axis: tuple[int, int] | None = None, dimension_count: int = 0) -> None:
         self.data = data
+
+        # The shape of the data with the inserted axes, and the order in which the file stores those axes.
+        self.source_shape = (1,) * max(dimension_count - data.ndim, 0) + tuple(data.shape)
+        axes = list(range(len(self.source_shape)))
+        if move_axis:
+            axes.insert(move_axis[1], axes.pop(move_axis[0]))
+        self.axes = tuple(axes)
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """Return the shape of the data as the file stores it."""
+        return tuple(self.source_shape[axis] for axis in self.axes)
 
     def write(self, f: typing.BinaryIO) -> int:
         """Write the data to the file."""
@@ -650,21 +668,79 @@ class DataChunkWriter:
         put_into_file(f, "> %c" % size_type, int(data_len_bytes / struct.calcsize(data_typecode)))
         if verbose:
             print(f"dm_write_array2 end {dtype} {len(data)} {data_typecode} {f.tell()}")
-        # search for the chunk size by iterating backwards through the shape and finding the
-        # largest chunk size that is less than 64MB.
-        index_count = 0
-        chunk_size = 1
-        for n in reversed(data.shape):
-            if chunk_size * n > MAX_CHUNK_ITEMS:
-                break
-            index_count += 1
-            chunk_size *= n
-        # iterate over the remaining dimensions so that we can write the data in chunks.
-        for index in numpy.ndindex(*data.shape[:len(data.shape) - index_count]):
-            f.write(data[index].tobytes())
+        if self.axes != tuple(sorted(self.axes)):
+            self.__write_moved_chunks(f)
+        else:
+            # search for the chunk size by iterating backwards through the shape and finding the
+            # largest chunk size that is less than 64MB.
+            index_count = 0
+            chunk_size = 1
+            for n in reversed(data.shape):
+                if chunk_size * n > MAX_CHUNK_ITEMS:
+                    break
+                index_count += 1
+                chunk_size *= n
+            # iterate over the remaining dimensions so that we can write the data in chunks.
+            for index in numpy.ndindex(*data.shape[:len(data.shape) - index_count]):
+                f.write(data[index].tobytes())
         if verbose:
             print(f"dm_write_array3 end {f.tell()}")
         return 2  # type, length
+
+    def __write_moved_chunks(self, f: typing.BinaryIO) -> None:
+        """Write the data with its axes moved, as one block starting at the current position of the file.
+
+        Reads the source in chunks of rows, and writes the pieces of each chunk at their offsets in the block, since a chunk
+        of rows of the source is not contiguous in the block. Leaves the file at the end of the block.
+        """
+        source_shape = self.source_shape
+        inserted_count = len(source_shape) - self.data.ndim
+        shape = self.shape
+        itemsize = self.data.dtype.itemsize
+        data_start = f.tell()
+
+        # Find the number of items between consecutive indices of each axis of the block.
+        strides = [1] * len(shape)
+        for axis in reversed(range(len(shape) - 1)):
+            strides[axis] = strides[axis + 1] * shape[axis + 1]
+
+        # Search backwards through the shape for the trailing axes whose chunk size is at most the limit, and read the axis before
+        # them in blocks of as many rows as fit in the limit. Limit a chunk to MAX_MOVED_CHUNK_BYTES as well as MAX_CHUNK_ITEMS,
+        # since the chunk is held while its pieces are written.
+        max_items = max(min(MAX_CHUNK_ITEMS, MAX_MOVED_CHUNK_BYTES // itemsize), 1)
+        split_axis = len(source_shape)
+        chunk_size = 1
+        while split_axis > 0 and chunk_size * source_shape[split_axis - 1] <= max_items:
+            split_axis -= 1
+            chunk_size *= source_shape[split_axis]
+        block_axis = max(split_axis - 1, 0)
+        row_count = source_shape[block_axis]
+        trailing_shape = source_shape[block_axis + 1:]
+        rows_per_chunk = max(max_items // max(math.prod(trailing_shape), 1), 1)
+
+        for index in numpy.ndindex(*source_shape[:block_axis]):
+            for start in range(0, row_count, rows_per_chunk):
+                # Read the chunk, then move its axes and find its position in the block.
+                stop = min(start + rows_per_chunk, row_count)
+                selection = tuple(slice(i, i + 1) for i in index) + (slice(start, stop),) + (slice(None),) * len(trailing_shape)
+                chunk_shape = (1,) * len(index) + (stop - start,) + trailing_shape
+                chunk = numpy.transpose(numpy.asarray(self.data[selection[inserted_count:]]).reshape(chunk_shape), self.axes)
+                source_origin = tuple(index) + (start,) + (0,) * len(trailing_shape)
+                origin = [source_origin[axis] for axis in self.axes]
+                # Find the last axis on which the chunk covers part of the block, so that each index of the axes before it
+                # gives a contiguous piece of the block.
+                piece_axis = len(shape) - 1
+                while piece_axis > 0 and chunk.shape[piece_axis] == shape[piece_axis]:
+                    piece_axis -= 1
+                for piece_index in numpy.ndindex(*chunk.shape[:piece_axis]):
+                    offset = sum((origin[axis] + i) * strides[axis] for axis, i in enumerate(piece_index)) + origin[piece_axis] * strides[piece_axis]
+                    f.seek(data_start + offset * itemsize)
+                    f.write(chunk[piece_index].tobytes())
+                # Release the chunk before reading the next one, so that only one chunk is held at a time.
+                del chunk
+
+        # Leave the file at the end of the block, so that what follows the data is written after it.
+        f.seek(data_start + math.prod(shape) * itemsize)
 
 
 # array is TAG_TYPE_ARRAY
