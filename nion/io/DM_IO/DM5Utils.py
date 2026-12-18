@@ -22,6 +22,7 @@ SEQUENCE_TYPES = tuple['SEQUENCE_TYPES', ...] | list['SEQUENCE_TYPES'] | numpy.g
 FieldInfo: typing.TypeAlias = typing.Union[tuple[numpy.dtype[typing.Any], int], tuple[numpy.dtype[typing.Any], int, typing.Any]]
 DTypeLike = typing.Union[numpy.dtype[typing.Any], type[numpy.generic], str]
 MAX_CHUNK_ITEMS = 64 * 1024 * 1024  # Max number of items for a single chunk of the chunked data writer
+MAX_MOVED_CHUNK_BYTES = 128 * 1024 * 1024  # Max number of bytes for a chunk whose axes the chunked data writer moves
 
 class DMTypeIDs(enum.IntEnum):
     """Enum for type IDs specified in the Data Type List in https://www.gatan.com/dm5-documentation"""
@@ -149,6 +150,7 @@ def get_dm_format_data_and_metadata(data_and_metadata: DataAndMetadata.DataAndMe
     collection_dimension_count: int = data_and_metadata.collection_dimension_count
     datum_dimension_count: int = data_and_metadata.datum_dimension_count
     move_axis: tuple[int, int] | None = None
+    data_shape = list(data.shape)
     if data_and_metadata.data.dtype != numpy.uint8 and data_and_metadata.datum_dimension_count == 1:
         if len(data_and_metadata.data.shape) == 3:
             # Move the last axis in front of the first two axes.
@@ -156,7 +158,7 @@ def get_dm_format_data_and_metadata(data_and_metadata: DataAndMetadata.DataAndMe
             dimensional_calibrations = (data_and_metadata.dimensional_calibrations[2],) + tuple(data_and_metadata.dimensional_calibrations[0:2])
         if len(data_and_metadata.data.shape) == 2:
             # Reverse the shape, then insert an axis shape 1 in the middle.
-            data = numpy.expand_dims(data, axis=0)  # Since moveaxis puts the last axis in front, inserting the new axis at the front before moving will result in the new axis being in the middle after the move.
+            data_shape.insert(0, 1)  # Since moveaxis puts the last axis in front, inserting the new axis at the front before moving will result in the new axis being in the middle after the move.
             move_axis = (2, 0)
             dimensional_calibrations = (data_and_metadata.dimensional_calibrations[1], Calibration.Calibration(), data_and_metadata.dimensional_calibrations[0])
             collection_dimension_count, datum_dimension_count = (2, 1)
@@ -168,10 +170,9 @@ def get_dm_format_data_and_metadata(data_and_metadata: DataAndMetadata.DataAndMe
     is_sequence = data_descriptor.is_sequence
 
     channels_per_pixel = 1
-    if len(data.shape) - collection_dimension_count - datum_dimension_count - (1 if is_sequence else 0) == 1:  # There is one extra dimension in the data.
-        channels_per_pixel = data.shape[-1]  # The channels per pixel is the last dimension in the data shape.
+    if len(data_shape) - collection_dimension_count - datum_dimension_count - (1 if is_sequence else 0) == 1:  # There is one extra dimension in the data.
+        channels_per_pixel = data_shape[-1]  # The channels per pixel is the last dimension in the data shape.
 
-    data_shape = list(data.shape)
     if move_axis:
         source = data_shape.pop(move_axis[0])
         data_shape.insert(move_axis[1], source)  # Move the axes so the shape will match what will be written by the chunked writer
@@ -307,33 +308,55 @@ def get_or_create_group(base_group: h5py.Group, name: str) -> h5py.Group:
 
 
 def create_dataset_chunked_writer(data_group: h5py.Group, dataset_name: str, data: numpy.typing.NDArray[typing.Any],
-                                  move_axis: tuple[int, int] | None = None) \
+                                  move_axis: tuple[int, int] | None = None, dimension_count: int = 0) \
         -> h5py.Dataset:
     """Create a named dataset in a group then write the data in chunks to avoid using too much memory.
 
-    If move_axes is provided then move axis will be called on the data using the first and last elements of the provided tuple.
+    The data is read only by indexing, one chunk at a time, so it may also be an array stored in a file, such as an h5py dataset.
+    If dimension_count is greater than the number of dimensions of the data, axes of length 1 are inserted in front of the data's axes to reach it.
+    If move_axis is provided, the axis at its first element is then moved to its second element, as numpy.moveaxis does.
+    Returns the dataset.
     """
 
+    # Find the shape of the data with the inserted axes, and the order in which the dataset stores those axes.
+    inserted_count = max(dimension_count - data.ndim, 0)
+    source_shape = (1,) * inserted_count + tuple(data.shape)
+    axes = list(range(len(source_shape)))
     if move_axis:
-        data = numpy.moveaxis(data, move_axis[0], move_axis[1])
+        axes.insert(move_axis[1], axes.pop(move_axis[0]))
 
-    data_shape = data.shape
     # Create the dataset, preallocate space.
-    ds = data_group.create_dataset(dataset_name, shape=data_shape, dtype=data.dtype)
+    ds = data_group.create_dataset(dataset_name, shape=tuple(source_shape[axis] for axis in axes), dtype=data.dtype)
 
-    # Search for the chunk size by iterating backwards through the shape and finding the largest chunk size that is less than 64Mi items.
-    index_count = 0
+    def write_chunk(selection: tuple[slice, ...]) -> None:
+        # Read the chunk at the selection of the source, then write it with its axes moved into the matching region of the dataset.
+        chunk = numpy.asarray(data[selection[inserted_count:]])
+        chunk = chunk.reshape((1,) * inserted_count + chunk.shape)
+        ds[tuple(selection[axis] for axis in axes)] = numpy.transpose(chunk, axes)
+
+    # Limit a chunk with moved axes to MAX_MOVED_CHUNK_BYTES as well as MAX_CHUNK_ITEMS, since writing it holds two copies of it.
+    is_moved = axes != sorted(axes)
+    max_items = max(min(MAX_CHUNK_ITEMS, MAX_MOVED_CHUNK_BYTES // data.dtype.itemsize), 1) if is_moved else MAX_CHUNK_ITEMS
+
+    # Search backwards through the shape for the trailing axes whose chunk size is at most max_items items.
+    split_axis = len(source_shape)
     chunk_size = 1
-    for n in reversed(data_shape):
-        if chunk_size * n > MAX_CHUNK_ITEMS:
-            break
-        index_count += 1
-        chunk_size *= n
+    while split_axis > 0 and chunk_size * source_shape[split_axis - 1] <= max_items:
+        split_axis -= 1
+        chunk_size *= source_shape[split_axis]
 
-    # Iterate over the remaining dimensions so that we can write the data in chunks.
-    for index in numpy.ndindex(*data_shape[:len(data_shape) - index_count]):
-        selection = tuple(index) + (slice(None),) * index_count
-        ds[selection] = data[selection]
+    if split_axis == 0:
+        write_chunk((slice(None),) * len(source_shape))
+    else:
+        # Read the axis before the trailing axes in blocks of rows, and each axis before it one index at a time. With moved axes, a chunk of
+        # one row lands in many small pieces of the dataset, so read as many rows as fit in a chunk.
+        block_axis = split_axis - 1
+        row_count = source_shape[block_axis]
+        rows_per_chunk = max(max_items // chunk_size, 1) if is_moved else 1
+        for index in numpy.ndindex(*source_shape[:block_axis]):
+            for start in range(0, row_count, rows_per_chunk):
+                rows = slice(start, min(start + rows_per_chunk, row_count))
+                write_chunk(tuple(slice(i, i + 1) for i in index) + (rows,) + (slice(None),) * (len(source_shape) - split_axis))
 
     return ds
 
