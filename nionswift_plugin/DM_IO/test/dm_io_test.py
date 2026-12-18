@@ -488,7 +488,9 @@ class TestDMHandlers(unittest.TestCase):
         # Limit a chunk with moved axes to fewer bytes than 16 items of the larger data types, so that a chunk holds two rows,
         # one row or part of a row, depending on the data type.
         self.addCleanup(setattr, DM5Utils, "MAX_MOVED_CHUNK_BYTES", DM5Utils.MAX_MOVED_CHUNK_BYTES)
+        self.addCleanup(setattr, parse_dm3, "MAX_MOVED_CHUNK_BYTES", parse_dm3.MAX_MOVED_CHUNK_BYTES)
         DM5Utils.MAX_MOVED_CHUNK_BYTES = 64
+        parse_dm3.MAX_MOVED_CHUNK_BYTES = 64
 
         for handler in self.dm_handlers:
             handler.max_chunk_items = 16  # Decrease the max size

@@ -106,11 +106,13 @@ def platform_independent_char(dtype: typing.Any) -> str:  # ugh dtype
     return typing.cast(str, dtype.char)
 
 
-def ndarray_to_imagedatadict(nparr: numpy.typing.NDArray[typing.Any]) -> dict[str, typing.Any]:
+def ndarray_to_imagedatadict(nparr: numpy.typing.NDArray[typing.Any], move_axis: tuple[int, int] | None = None, dimension_count: int = 0) -> dict[str, typing.Any]:
     """
     Convert the numpy array nparr into a suitable ImageList entry dictionary.
     Returns a dictionary with the appropriate Data, DataType, PixelDepth
     to be inserted into a dm3 tag dictionary and written to a file.
+    move_axis and dimension_count describe the axes of the written data, as
+    they do for parse_dm3.DataChunkWriter.
     """
     ret = dict[str, typing.Any]()
     dm_type = None
@@ -133,15 +135,17 @@ def ndarray_to_imagedatadict(nparr: numpy.typing.NDArray[typing.Any]) -> dict[st
         ret["Dimensions"] = list(rgb_view.shape[::-1])
         ret["Data"] = parse_dm3.DataChunkWriter(rgb_view)
     else:
+        data_writer = parse_dm3.DataChunkWriter(nparr, move_axis, dimension_count)
         ret["DataType"] = dm_type
         ret["PixelDepth"] = nparr.dtype.itemsize
-        ret["Dimensions"] = list(nparr.shape[::-1])
+        ret["Dimensions"] = list(data_writer.shape[::-1])
         if nparr.dtype.type in np_to_structarray_map:
             types = np_to_structarray_map[nparr.dtype.type]
             ret["Data"] = parse_dm3.StructArray(types)
-            ret["Data"].raw_data = bytes(numpy.asarray(nparr).data)
+            # Read the whole array, with its axes moved as the file stores them.
+            ret["Data"].raw_data = bytes(numpy.transpose(numpy.asarray(nparr).reshape(data_writer.source_shape), data_writer.axes).data)
         else:
-            ret["Data"] = parse_dm3.DataChunkWriter(nparr)
+            ret["Data"] = data_writer
     return ret
 
 
@@ -279,21 +283,27 @@ def save_image(xdata: DataAndMetadata.DataAndMetadata, file: typing.BinaryIO, fi
     timezone_offset = xdata.timezone_offset
     needs_slice = False
     is_sequence = False
+    data_shape = list(data.shape)
+    move_axis: tuple[int, int] | None = None
 
+    # Describe the axes of a spectrum image or a 2D spectrum as DM stores them, with the energy axis first. The writer moves
+    # the axes as it writes the data, so that it doesn't read the whole array.
     if len(data.shape) == 3 and data.dtype != numpy.uint8 and data_descriptor.datum_dimension_count == 1:
-        data = numpy.moveaxis(data, 2, 0)
+        move_axis = (2, 0)
         dimensional_calibrations = (dimensional_calibrations[2],) + tuple(dimensional_calibrations[0:2])
-    if len(data.shape) == 2 and data.dtype != numpy.uint8 and data_descriptor.datum_dimension_count == 1:
+    elif len(data.shape) == 2 and data.dtype != numpy.uint8 and data_descriptor.datum_dimension_count == 1:
         is_sequence = data_descriptor.is_sequence
-        data = numpy.moveaxis(data, 1, 0)
-        data = numpy.expand_dims(data, axis=1)
+        data_shape.insert(0, 1)  # Since moving the last axis puts it in front, an axis inserted in front ends up in the middle.
+        move_axis = (2, 0)
         dimensional_calibrations = (dimensional_calibrations[1], Calibration.Calibration(), dimensional_calibrations[0])
         data_descriptor = DataAndMetadata.DataDescriptor(False, 2, 1)
         needs_slice = True
-    data_dict = ndarray_to_imagedatadict(data)
+    if move_axis:
+        data_shape.insert(move_axis[1], data_shape.pop(move_axis[0]))
+    data_dict = ndarray_to_imagedatadict(data, move_axis, len(data_shape))
     ret = dict[str, typing.Any]()
     ret["ImageList"] = [{"ImageData": data_dict}]
-    if dimensional_calibrations and len(dimensional_calibrations) == len(data.shape):
+    if dimensional_calibrations and len(dimensional_calibrations) == len(data_shape):
         dimension_list = data_dict.setdefault("Calibrations", dict()).setdefault("Dimension", list())
         for dimensional_calibration in reversed(dimensional_calibrations):
             dimension = dict[str, typing.Any]()
@@ -338,7 +348,7 @@ def save_image(xdata: DataAndMetadata.DataAndMetadata, file: typing.BinaryIO, fi
     ret["Image Behavior"] = {"ViewDisplayID": 8}
     dm_metadata = dict(metadata)
     if metadata.get("hardware_source", dict()).get("signal_type", "").lower() == "eels":
-        if len(data.shape) == 1 or (len(data.shape) == 2 and data.shape[0] == 1):
+        if len(data_shape) == 1 or (len(data_shape) == 2 and data_shape[0] == 1):
             dm_metadata.setdefault("Meta Data", dict())["Format"] = "Spectrum"
             dm_metadata.setdefault("Meta Data", dict())["Signal"] = "EELS"
     elif data_descriptor.collection_dimension_count == 2 and data_descriptor.datum_dimension_count == 1:
@@ -351,7 +361,7 @@ def save_image(xdata: DataAndMetadata.DataAndMetadata, file: typing.BinaryIO, fi
     if (1 if data_descriptor.is_sequence else 0) + data_descriptor.collection_dimension_count == 1 or needs_slice:
         if data_descriptor.is_sequence or is_sequence:
             dm_metadata.setdefault("Meta Data", dict())["IsSequence"] = True
-        ret["ImageSourceList"] = [{"ClassName": "ImageSource:Summed", "Do Sum": True, "Id": [0], "ImageRef": 0, "LayerEnd": 0, "LayerStart": 0, "Summed Dimension": len(data.shape) - 1}]
+        ret["ImageSourceList"] = [{"ClassName": "ImageSource:Summed", "Do Sum": True, "Id": [0], "ImageRef": 0, "LayerEnd": 0, "LayerStart": 0, "Summed Dimension": len(data_shape) - 1}]
         if needs_slice:
             ret["DocumentObjectList"][0]["AnnotationGroupList"] = [{"AnnotationType": 23, "Name": "SICursor", "Rectangle": (0, 0, 1, 1)}]
             ret["DocumentObjectList"][0]["ImageDisplayType"] = 1  # display as an image
