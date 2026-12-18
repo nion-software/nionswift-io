@@ -6,6 +6,7 @@ import datetime
 import io
 import itertools
 import logging
+import math
 import pkgutil
 import os
 import unittest
@@ -194,7 +195,8 @@ class TestDMHandlers(unittest.TestCase):
 
     class numpy_array_type:
         def __init__(self, shape: tuple[int, ...], dtype: numpy.typing.DTypeLike) -> None:
-            self.data = numpy.ones(shape, dtype)
+            # Give each element its own value, so that a test sees data written to the wrong place.
+            self.data = numpy.arange(math.prod(shape)).reshape(shape).astype(dtype)
 
         def __enter__(self) -> TestDMHandlers.numpy_array_type:
             return self
@@ -208,7 +210,8 @@ class TestDMHandlers(unittest.TestCase):
             self.__workspace_dir = os.path.join(current_working_directory, "__Test")
             TestDMHandlers.db_make_directory_if_needed(self.__workspace_dir)
             self.f = h5py.File(os.path.join(self.__workspace_dir, "file.h5"), "a")
-            self.data = self.f.create_dataset("data", data=numpy.ones(shape, dtype))
+            # Give each element its own value, so that a test sees data written to the wrong place.
+            self.data = self.f.create_dataset("data", data=numpy.arange(math.prod(shape)).reshape(shape).astype(dtype))
 
         def __enter__(self) -> TestDMHandlers.h5py_array_type:
             return self
@@ -475,10 +478,11 @@ class TestDMHandlers(unittest.TestCase):
         """
         array_types = TestDMHandlers.numpy_array_type, TestDMHandlers.h5py_array_type
         dtypes = (numpy.float32, numpy.float64, numpy.complex64, numpy.complex128, numpy.int16, numpy.uint16, numpy.int32, numpy.uint32)
+        # Use odd row counts, so that a writer which reads several rows at a time ends with a partly full chunk.
         shape_data_descriptors = (
             ((64,), DataAndMetadata.DataDescriptor(False, 0, 1)),  # spectrum
-            ((8, 8), DataAndMetadata.DataDescriptor(False, 1, 1)),  # 1d collection of spectra
-            ((2, 4, 8), DataAndMetadata.DataDescriptor(False, 2, 1)),  # 2d collection of spectra
+            ((9, 8), DataAndMetadata.DataDescriptor(False, 1, 1)),  # 1d collection of spectra
+            ((2, 5, 8), DataAndMetadata.DataDescriptor(False, 2, 1)),  # 2d collection of spectra
         )
         old_max_items = parse_dm3.MAX_CHUNK_ITEMS
 
