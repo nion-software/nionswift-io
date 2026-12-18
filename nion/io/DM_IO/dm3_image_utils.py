@@ -141,9 +141,7 @@ def ndarray_to_imagedatadict(nparr: numpy.typing.NDArray[typing.Any], move_axis:
         ret["Dimensions"] = list(data_writer.shape[::-1])
         if nparr.dtype.type in np_to_structarray_map:
             types = np_to_structarray_map[nparr.dtype.type]
-            ret["Data"] = parse_dm3.StructArray(types)
-            # Read the whole array, with its axes moved as the file stores them.
-            ret["Data"].raw_data = bytes(numpy.transpose(numpy.asarray(nparr).reshape(data_writer.source_shape), data_writer.axes).data)
+            ret["Data"] = parse_dm3.StructArray(types, data_writer)
         else:
             ret["Data"] = data_writer
     return ret
