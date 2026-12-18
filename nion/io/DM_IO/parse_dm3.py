@@ -68,10 +68,13 @@ class StructArray:
     """
     A class to represent struct arrays. We store the data as a list of
     tuples, with the dm_types telling us the dm id for the  types
+
+    If data_writer is provided, the struct array writes its data with it, one chunk at a time, in place of raw_data.
     """
-    def __init__(self, typecodes: typing.Sequence[str]) -> None:
+    def __init__(self, typecodes: typing.Sequence[str], data_writer: DataChunkWriter | None = None) -> None:
         self.typecodes = list(typecodes)
         self.raw_data: typing.Optional[array.array[typing.Any]] = None
+        self.data_writer = data_writer
 
     def __eq__(self, other: typing.Any) -> bool:
         if not isinstance(other, StructArray):
@@ -90,6 +93,8 @@ class StructArray:
         return num_elements * struct.calcsize(" ".join(self.typecodes))
 
     def num_elements(self) -> int:
+        if self.data_writer:
+            return math.prod(self.data_writer.shape)
         b = self.bytelen(1)
         assert(self.raw_data is not None)
         assert(len(self.raw_data) % b == 0)
@@ -109,7 +114,10 @@ class StructArray:
         struct_header = dm_write_struct_types(f, outdmtypes)
         assert isinstance(struct_header, int)  # TODO: clean up dm_read_struct_types return type
         put_into_file(f, "> %c" % size_type, self.num_elements())
-        self.to_file(f)
+        if self.data_writer:
+            self.data_writer.write_data(f)
+        else:
+            self.to_file(f)
         if verbose:
             print(f"dm_write_array1 end {f.tell()}")
         return struct_header + 2  # type, length
@@ -668,6 +676,14 @@ class DataChunkWriter:
         put_into_file(f, "> %c" % size_type, int(data_len_bytes / struct.calcsize(data_typecode)))
         if verbose:
             print(f"dm_write_array2 end {dtype} {len(data)} {data_typecode} {f.tell()}")
+        self.write_data(f)
+        if verbose:
+            print(f"dm_write_array3 end {f.tell()}")
+        return 2  # type, length
+
+    def write_data(self, f: typing.BinaryIO) -> None:
+        """Write the bytes of the data to the file, without a header, in chunks."""
+        data = self.data
         if self.axes != tuple(sorted(self.axes)):
             self.__write_moved_chunks(f)
         else:
@@ -683,9 +699,6 @@ class DataChunkWriter:
             # iterate over the remaining dimensions so that we can write the data in chunks.
             for index in numpy.ndindex(*data.shape[:len(data.shape) - index_count]):
                 f.write(data[index].tobytes())
-        if verbose:
-            print(f"dm_write_array3 end {f.tell()}")
-        return 2  # type, length
 
     def __write_moved_chunks(self, f: typing.BinaryIO) -> None:
         """Write the data with its axes moved, as one block starting at the current position of the file.
