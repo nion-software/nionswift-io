@@ -1,12 +1,15 @@
 import dataclasses
 import datetime
 import gettext
+import math
+import pathlib
 import typing
 import h5py
 import numpy
 
 from nion.io.DM_IO import dm3_image_utils
 from nion.io.DM_IO import DM5Utils
+from nion.io.DM_IO import StoredArray
 from nion.data import DataAndMetadata
 from nion.data import Calibration
 from nion.utils import DateTime
@@ -101,13 +104,25 @@ def _convert_data_shape(dataset: h5py.Dataset, image_data: h5py.Group,
     return data_shape, move_axis, calibrations, DataAndMetadata.DataDescriptor(is_sequence, collection_dimension_count, datum_dimension_count)
 
 
-def _read_data(dataset: h5py.Dataset, image_data: h5py.Group, data_shape: typing.Sequence[int], move_axis: tuple[int, int] | None) -> _NDArray:
-    """Read the data of a dataset in the shape and with the moved axes which _convert_data_shape gives, unpacking RGBA pixels."""
+def _read_data(dataset: h5py.Dataset, image_data: h5py.Group, data_shape: typing.Sequence[int], move_axis: tuple[int, int] | None,
+               file_path: pathlib.Path) -> _NDArray:
+    """Read the data of a dataset in the shape and with the moved axes which _convert_data_shape gives, unpacking RGBA pixels.
+
+    The data is a StoredArray.StoredArrayView of the dataset in the file at file_path, unless its pixels are packed RGBA or the
+    dataset is not stored contiguously.
+    """
     datatype = image_data.attrs.get("DataType", None)
     if datatype is None:
         # TODO export a png image as dm5 from DM to see what the pixel depth is and use that to fallback instead
         print("WARNING: No datatype found for image data, fallback RGBA.")
         datatype = 23  # RGBA_UINT8_3_DATA
+
+    # read the data through a view when the dataset is stored contiguously with the items of the shape. Packed RGBA pixels
+    # are read whole, since the reader unpacks them.
+    if (datatype != DM5Utils.DMTypeIDs.RGBA_UINT8_3_DATA and dataset.size == math.prod(data_shape)
+            and (offset := dataset.id.get_offset()) is not None):
+        # cast the view, which is a hack: DataAndMetadata types its data as an array, but holds the view as it is.
+        return typing.cast(_NDArray, StoredArray.StoredArrayView(file_path, offset, data_shape, dataset.dtype, move_axis))
 
     data = numpy.ndarray(dataset.shape, dtype=dataset.dtype)
     dataset.read_direct(data)
@@ -178,8 +193,13 @@ def _read_metadata(image_tags: dict[str, typing.Any], meta_data_attrs: dict[str,
     return metadata
 
 
-def load_image(b_file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
-    with h5py.File(b_file, "r") as file:
+def load_image(file_path: pathlib.Path) -> DataAndMetadata.DataAndMetadata:
+    """Load the image of the DM5 file at file_path.
+
+    The data is a StoredArray.StoredArrayView, which reads only what is indexed, unless its pixels are packed RGBA or its
+    dataset is not contiguous in the file.
+    """
+    with h5py.File(file_path, "r") as file:
 
         dataset, image_data, image_ref = _read_image_data(file)
         dimensional_calibrations = _read_dimensional_calibrations(image_data)
@@ -190,7 +210,7 @@ def load_image(b_file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
         if file.get(f"ImageList/[{image_ref}]/ImageTags") is None:  # Handle no metadata for image
             print(f"WARNING: {file.filename} is missing the ImageTags. Loaded without, but this may produce unexpected results.")
             data_shape, move_axis, dimensional_calibrations, data_descriptor = _convert_data_shape(dataset, image_data, dimensional_calibrations, False, False)
-            data = _read_data(dataset, image_data, data_shape, move_axis)
+            data = _read_data(dataset, image_data, data_shape, move_axis, file_path)
             return DataAndMetadata.new_data_and_metadata(data, intensity_calibration=intensity_calibration, dimensional_calibrations=dimensional_calibrations)
 
         unread_dm_metadata_dict = DM5Utils.convert_group_to_dict(file)
@@ -211,7 +231,7 @@ def load_image(b_file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
         is_sequence = DM5Utils.get_from_nested_dict(meta_data_attrs, ['IsSequence', "__data__"], False)
 
         data_shape, move_axis, dimensional_calibrations, data_descriptor = _convert_data_shape(dataset, image_data, dimensional_calibrations, is_sequence, is_spectrum)
-        data = _read_data(dataset, image_data, data_shape, move_axis)
+        data = _read_data(dataset, image_data, data_shape, move_axis, file_path)
         timeinfo = _read_datetime(image_tags)
         properties = _read_metadata(image_tags, meta_data_attrs, unread_dm_metadata_dict)
 

@@ -29,8 +29,8 @@ class DM5IODelegate:
         self.io_handler_extensions = ["dm5"]
 
     def read_data_and_metadata(self, extension: str, file_path: str) -> DataAndMetadata.DataAndMetadata:
-        with open(file_path, "rb", buffering=64 * 1024 * 1024) as f:
-            return DM5IOHandler.load_image(f)
+        # read the data through a view, which Swift imports in parts.
+        return DM5IOHandler.load_image(pathlib.Path(file_path))
 
     def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
         return extension.lower() in self.io_handler_extensions
