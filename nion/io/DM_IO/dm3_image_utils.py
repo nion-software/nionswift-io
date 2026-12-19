@@ -15,6 +15,7 @@
 import array
 import copy
 import datetime
+import math
 import pathlib
 import pprint
 import typing
@@ -78,7 +79,7 @@ def imagedatadict_to_ndarray(imdict: dict[str, typing.Any], file_path: pathlib.P
     """
     deferred_array: parse_dm3.DeferredArray = imdict['Data']
     dtype = get_deferred_array_dtype(deferred_array)
-    # read the items, which the parser deferred, from the file at file_path.
+    # read the items whole, since this reads only RGB data, whose pixels are unpacked below.
     im = numpy.asarray(StoredArray.StoredArrayView(file_path, deferred_array.offset, (deferred_array.count,), dtype))
     # print "Image has dmimagetype", imdict["DataType"], "numpy type is", im.dtype
     assert dm_image_dtypes[imdict["DataType"]][1] == im.dtype
@@ -183,47 +184,64 @@ def fix_strings(d: typing.Any) -> typing.Any:
 def load_image(file_path: pathlib.Path) -> DataAndMetadata.DataAndMetadata:
     """Load the image of the DM3 or DM4 file at file_path.
 
-    Returns the data and metadata of our best guess for the most important image in the file.
+    Returns the data and metadata of our best guess for the most important image in the file. The data is a
+    StoredArray.StoredArrayView, which reads only what is indexed, unless it is RGB.
     """
     # read the file through a large buffer, since the parser reads each tag separately.
     with open(file_path, "rb", buffering=8 * 1024 * 1024) as file:
         return _load_image(file, file_path)
 
 
-# parse the tags from the open file, and read the data from the file at file_path.
+# parse the tags from the open file, and read the data through a view of the file at file_path.
 def _load_image(file: typing.BinaryIO, file_path: pathlib.Path) -> DataAndMetadata.DataAndMetadata:
     dmtag = parse_dm3.dm_read_header(file)
     dmtag = fix_strings(dmtag)
     # display_keys(dmtag)
     img_index = -1
     image_tags = dmtag['ImageList'][img_index]
-    data = imagedatadict_to_ndarray(image_tags['ImageData'], file_path)
+    image_data = image_tags['ImageData']
+    data_tag: parse_dm3.DeferredArray = image_data['Data']
+    # take the shape and dtype of the data from its tags, adding an axis for the channels of RGB data, DM's data type 23.
+    is_rgb = image_data["DataType"] == 23
+    data_shape = tuple(image_data['Dimensions'][::-1]) + ((3,) if is_rgb else ())
+    data_dtype = numpy.dtype(numpy.uint8) if is_rgb else get_deferred_array_dtype(data_tag)
+    move_axis: tuple[int, int] | None = None
     calibrations = list[tuple[float, float, str]]()
     calibration_tags = image_tags['ImageData'].get('Calibrations', dict())
     for dimension in calibration_tags.get('Dimension', list()):
         origin, scale, units = dimension.get('Origin', 0.0), dimension.get('Scale', 1.0), dimension.get('Units', str())
         calibrations.append((-origin * scale, scale, units))
     calibrations = list(reversed(calibrations))
-    if len(data.shape) == 3 and data.dtype != numpy.uint8:
+    if len(data_shape) == 3 and data_dtype != numpy.uint8:
         if image_tags['ImageTags'].get('Meta Data', dict()).get("Format", str()).lower() in ("spectrum", "spectrum image"):
-            if data.shape[1] == 1:
-                data = numpy.squeeze(data, 1)
-                data = numpy.moveaxis(data, 0, 1)
+            if data_shape[1] == 1:
+                data_shape = (data_shape[0], data_shape[2])
+                move_axis = (0, 1)
                 data_descriptor = DataAndMetadata.DataDescriptor(False, 1, 1)
                 calibrations = [calibrations[2], calibrations[0]]
             else:
-                data = numpy.moveaxis(data, 0, 2)
+                move_axis = (0, 2)
                 data_descriptor = DataAndMetadata.DataDescriptor(False, 2, 1)
                 calibrations = list(calibrations[1:]) + [calibrations[0]]
         else:
             data_descriptor = DataAndMetadata.DataDescriptor(False, 1, 2)
-    elif len(data.shape) == 4 and data.dtype != numpy.uint8:
+    elif len(data_shape) == 4 and data_dtype != numpy.uint8:
         # data = numpy.moveaxis(data, 0, 2)
         data_descriptor = DataAndMetadata.DataDescriptor(False, 2, 2)
-    elif data.dtype == numpy.uint8:
-        data_descriptor = DataAndMetadata.DataDescriptor(False, 0, len(data.shape[:-1]))
+    elif data_dtype == numpy.uint8:
+        data_descriptor = DataAndMetadata.DataDescriptor(False, 0, len(data_shape[:-1]))
     else:
-        data_descriptor = DataAndMetadata.DataDescriptor(False, 0, len(data.shape))
+        data_descriptor = DataAndMetadata.DataDescriptor(False, 0, len(data_shape))
+    if is_rgb:
+        # read RGB data whole, since the file packs each pixel into one item, which the reader unpacks.
+        data = imagedatadict_to_ndarray(image_data, file_path)
+    else:
+        assert dm_image_dtypes[image_data["DataType"]][1] == data_dtype
+        assert image_data['PixelDepth'] == data_dtype.itemsize
+        assert math.prod(data_shape) == data_tag.count
+        # cast the view, which is a hack: DataAndMetadata types its data as an array, but holds the view as it is.
+        data_view = StoredArray.StoredArrayView(file_path, data_tag.offset, data_shape, data_dtype, move_axis)
+        data = typing.cast(numpy.typing.NDArray[typing.Any], data_view)
     brightness = calibration_tags.get('Brightness', dict())
     origin, scale, units = brightness.get('Origin', 0.0), brightness.get('Scale', 1.0), brightness.get('Units', str())
     intensity = -origin * scale, scale, units
