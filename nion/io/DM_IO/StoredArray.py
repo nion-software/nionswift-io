@@ -16,13 +16,21 @@ import numpy.typing
 
 _NDArray = numpy.typing.NDArray[typing.Any]
 
+# the default moved_read_bytes of a view.
+MOVED_READ_BYTES = 512 * 1024 * 1024
+
 
 class StoredArrayView:
-    """A read-only view of an array stored contiguously in a file, which reads only the rows of its first axis which are indexed.
+    """A read-only view of an array stored contiguously in a file, which reads each part of the array from the file when it is indexed.
 
     The array starts at offset in the file at file_path, and has data_shape and dtype in C order. move_axis, if provided,
     moves the first axis of the array to its last, as numpy.moveaxis does, and is (0, len(data_shape) - 1). Indexing
     returns a new array.
+
+    When the first axis is moved, a row of the view is a slice of the second axis of the array, which the view reads as one
+    run of items from each index of the first axis of the array. So that it reads the file in fewer, longer runs, the view
+    reads ahead a block of rows, with the axes of the array, of up to moved_read_bytes, and keeps the block until it returns
+    the last of its rows.
 
     The view keeps the file open until it is released.
 
@@ -45,8 +53,16 @@ class StoredArrayView:
         self.__file = open(file_path, "rb", buffering=0)
         weakref.finalize(self, self.__file.close)
 
-        # the lock protects the position of the file, which each read moves, from reads on other threads.
-        self.__file_lock = threading.Lock()
+        # the most bytes which the view reads ahead when the first axis is moved. the read-ahead suits rows read in order, as
+        # a copy in parts reads them, since each row read outside the block reads a new block of up to this many bytes.
+        self.moved_read_bytes = MOVED_READ_BYTES
+
+        # the block holds the rows which the view read ahead, with the axes of the array, from the row at block_start. the
+        # lock protects the block, and the position of the file, which each read moves, from reads on other threads; it is
+        # reentrant, since a read of the block reads the file.
+        self.__block: _NDArray | None = None
+        self.__block_start = 0
+        self.__lock = threading.RLock()
 
     def __repr__(self) -> str:
         return f"<StoredArrayView {self.shape} {self.dtype}>"
@@ -93,22 +109,42 @@ class StoredArrayView:
             part = numpy.empty((stop - start,) + self.__data_shape[1:], self.__dtype)
             self.__read_items(part, start * math.prod(self.__data_shape[1:]))
             return part
-        # the rows of the view are rows of the second axis of the array; read them from each index of its first axis.
-        part = numpy.empty((self.__data_shape[0], stop - start) + self.__data_shape[2:], self.__dtype)
-        for index in range(self.__data_shape[0]):
-            self.__read_items(part[index], index * math.prod(self.__data_shape[1:]) + start * math.prod(self.__data_shape[2:]))
-        # move the first axis of the part to its last by transposing the part as a 2D array, a few rows at a time, since
-        # numpy transposes a large array several times faster that way than in one step.
+        block, block_start = self.__read_block(start, stop)
+        # move the first axis of the rows to their last by transposing the rows of the block as a 2D array, a few rows at a
+        # time, since numpy transposes a large array several times faster that way than in one step.
+        columns = math.prod(self.__data_shape[2:])
+        part_2d = block.reshape((self.__data_shape[0], -1))[:, (start - block_start) * columns:(stop - block_start) * columns]
         rows = numpy.empty((stop - start,) + self.__data_shape[2:] + self.__data_shape[:1], self.__dtype)
-        part_2d = part.reshape((self.__data_shape[0], -1))
         rows_2d = rows.reshape((-1, self.__data_shape[0]))
         for row in range(0, self.__data_shape[0], 16):
             rows_2d[:, row:row + 16] = part_2d[row:row + 16].T
         return rows
 
+    # return the block which holds the rows from start to stop of the view, with the axes of the array, and the row of the
+    # view at which the block starts, reading a new block if the current one doesn't hold them.
+    def __read_block(self, start: int, stop: int) -> tuple[_NDArray, int]:
+        with self.__lock:
+            block = self.__block
+            if block is None or not (self.__block_start <= start and stop <= self.__block_start + block.shape[1]):
+                # release the block before reading the next one, so that the view holds one block at a time.
+                self.__block = block = None
+                row_bytes = max(1, self.__data_shape[0] * math.prod(self.__data_shape[2:]) * self.__dtype.itemsize)
+                block_stop = min(self.__shape[0], max(stop, start + self.moved_read_bytes // row_bytes))
+                # read the rows from each index of the first axis of the array.
+                block = numpy.empty((self.__data_shape[0], block_stop - start) + self.__data_shape[2:], self.__dtype)
+                for index in range(self.__data_shape[0]):
+                    self.__read_items(block[index], index * math.prod(self.__data_shape[1:]) + start * math.prod(self.__data_shape[2:]))
+                self.__block = block
+                self.__block_start = start
+            block_start = self.__block_start
+            # release the block once the view returns its last row, since a copy in parts reads each row once, in order.
+            if stop == block_start + block.shape[1]:
+                self.__block = None
+            return block, block_start
+
     # fill the contiguous array part with the items which start at the item at item_index.
     def __read_items(self, part: _NDArray, item_index: int) -> None:
-        with self.__file_lock:
+        with self.__lock:
             self.__file.seek(self.__offset + item_index * self.__dtype.itemsize)
             byte_count = self.__file.readinto(memoryview(part).cast("B"))
         if byte_count != part.nbytes:
