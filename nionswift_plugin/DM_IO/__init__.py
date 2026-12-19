@@ -37,7 +37,7 @@ class DM5IODelegate:
 
     def write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file_path_str: str, extension: str) -> None:
         file_path = pathlib.Path(file_path_str)
-        with open(file_path, 'wb', buffering=64 * 1024 * 1024) as f:
+        with open(file_path, 'wb') as f:
             DM5IOHandler.save_image(data_and_metadata, f)
 
 
