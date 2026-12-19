@@ -150,11 +150,15 @@ class DM34Handler:
         self.version: int = version
 
     def load_image(self, b_file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
-        # write the file to disk, since the reader takes a path.
+        # write the file to disk, since the reader takes a path, and read its data whole, so that the file can be deleted.
         with tempfile.TemporaryDirectory() as directory:
             file_path = pathlib.Path(directory) / f"data.dm{self.version}"
             file_path.write_bytes(b_file.read())
-            return dm3_image_utils.load_image(file_path)
+            xdata = dm3_image_utils.load_image(file_path)
+            xdata_whole = xdata.clone_with_data(numpy.asarray(xdata.data))
+            # release the view before the directory is deleted, since Windows refuses to delete a file which is open.
+            del xdata
+        return xdata_whole
 
     def save_image(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file: typing.BinaryIO,
                    file_version: int) -> None:
@@ -494,6 +498,29 @@ class TestDMHandlers(unittest.TestCase):
                 with open(file_path, "wb") as f:
                     DM5IOHandler.save_image(DataAndMetadata.new_data_and_metadata(data, data_descriptor=data_descriptor), f)
                 xdata = DM5IOHandler.load_image(file_path)
+                self.assertIsInstance(xdata.data, StoredArray.StoredArrayView)
+                self.assertEqual(data_descriptor, xdata.data_descriptor)
+                self.assertTrue(numpy.array_equal(data, numpy.asarray(xdata.data)))
+                # Release the view before the directory is deleted, since Windows refuses to delete a file which is open.
+                del xdata
+
+    def test_dm3_and_dm4_view_returns_data(self) -> None:
+        dtypes = (numpy.float32, numpy.complex64, numpy.int16, numpy.uint32)
+        shape_data_descriptors = (
+            ((64,), DataAndMetadata.DataDescriptor(False, 0, 1)),  # spectrum
+            ((9, 40), DataAndMetadata.DataDescriptor(False, 1, 1)),  # 1d collection of spectra
+            ((3, 5, 40), DataAndMetadata.DataDescriptor(False, 2, 1)),  # 2d collection of spectra
+            ((4, 3, 2), DataAndMetadata.DataDescriptor(False, 1, 2)),  # 1d collection of images
+            ((3, 2, 4, 5), DataAndMetadata.DataDescriptor(False, 2, 2)),  # 2d collection of images
+        )
+        for version, dtype, (shape, data_descriptor) in itertools.product((3, 4), dtypes, shape_data_descriptors):
+            with self.subTest(version=version, dtype=dtype, shape=shape), tempfile.TemporaryDirectory() as directory:
+                file_path = pathlib.Path(directory) / f"data.dm{version}"
+                # Give each element its own value, so that a test sees data read from the wrong place.
+                data: numpy.typing.NDArray[typing.Any] = numpy.arange(math.prod(shape)).reshape(shape).astype(dtype)
+                with open(file_path, "wb") as f:
+                    dm3_image_utils.save_image(DataAndMetadata.new_data_and_metadata(data, data_descriptor=data_descriptor), f, version)
+                xdata = dm3_image_utils.load_image(file_path)
                 self.assertIsInstance(xdata.data, StoredArray.StoredArrayView)
                 self.assertEqual(data_descriptor, xdata.data_descriptor)
                 self.assertTrue(numpy.array_equal(data, numpy.asarray(xdata.data)))
