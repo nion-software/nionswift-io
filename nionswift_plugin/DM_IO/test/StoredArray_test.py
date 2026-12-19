@@ -36,10 +36,16 @@ class TestStoredArrayView(unittest.TestCase):
                 data = numpy.moveaxis(stored, move_axis[0], move_axis[1]) if move_axis else stored
                 self.assertEqual(data.shape, view.shape)
                 self.assertTrue(numpy.array_equal(data, numpy.asarray(view)))
-                for start in range(data.shape[0]):
-                    self.assertTrue(numpy.array_equal(data[start:start + 2], view[start:start + 2]))
-                    self.assertTrue(numpy.array_equal(data[start], view[start]))
-                    self.assertTrue(numpy.array_equal(data[-start - 1], view[-start - 1]))
+                # Read ahead the whole array, then three rows at a time, then less than the two rows which a run reads.
+                row_bytes = math.prod(data.shape[1:]) * data.itemsize
+                for moved_read_bytes in (StoredArray.MOVED_READ_BYTES, 3 * row_bytes, row_bytes):
+                    view.moved_read_bytes = moved_read_bytes
+                    # Read runs of two rows in order, as a copy in parts does, so that some runs span two blocks.
+                    self.assertTrue(numpy.array_equal(data, numpy.concatenate([view[start:start + 2] for start in range(0, data.shape[0], 2)])))
+                    for start in range(data.shape[0]):
+                        self.assertTrue(numpy.array_equal(data[start:start + 2], view[start:start + 2]))
+                        self.assertTrue(numpy.array_equal(data[start], view[start]))
+                        self.assertTrue(numpy.array_equal(data[-start - 1], view[-start - 1]))
                 # Read with a conversion, as Swift's data handle does.
                 converted_part = view.__getitem__(slice(1, 3), numpy.complex128)
                 self.assertEqual(numpy.complex128, converted_part.dtype)
