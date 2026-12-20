@@ -27,6 +27,7 @@ from nion.data import Calibration
 from nion.data import DataAndMetadata
 
 from nion.io.DM_IO import parse_dm3
+from nion.io.DM_IO import StoredArray
 
 
 def str_to_utf16_bytes(s: str) -> bytes:
@@ -71,20 +72,14 @@ dm_image_dtypes = {
 }
 
 
-def imagedatadict_to_ndarray(imdict: dict[str, typing.Any]) -> numpy.typing.NDArray[typing.Any]:
+def imagedatadict_to_ndarray(imdict: dict[str, typing.Any], file_path: pathlib.Path) -> numpy.typing.NDArray[typing.Any]:
     """
-    Converts the ImageData dictionary, imdict, to an nd image.
+    Converts the ImageData dictionary, imdict, of the file at file_path to an nd image.
     """
-    arr = imdict['Data']
-    im = None
-    if isinstance(arr, array.array):
-        im = numpy.asarray(arr, dtype=arr.typecode)
-    elif isinstance(arr, parse_dm3.StructArray):
-        t = typing.cast(tuple[str, str], tuple(arr.typecodes))
-        im = numpy.frombuffer(
-            typing.cast(typing.Any, arr.raw_data),  # huh?
-            dtype=structarray_to_np_map[t])
-    assert im is not None
+    deferred_array: parse_dm3.DeferredArray = imdict['Data']
+    dtype = get_deferred_array_dtype(deferred_array)
+    # read the items, which the parser deferred, from the file at file_path.
+    im = numpy.asarray(StoredArray.StoredArrayView(file_path, deferred_array.offset, (deferred_array.count,), dtype))
     # print "Image has dmimagetype", imdict["DataType"], "numpy type is", im.dtype
     assert dm_image_dtypes[imdict["DataType"]][1] == im.dtype
     assert imdict['PixelDepth'] == im.dtype.itemsize
@@ -93,6 +88,12 @@ def imagedatadict_to_ndarray(imdict: dict[str, typing.Any]) -> numpy.typing.NDAr
         im = im.view(numpy.uint8).reshape(im.shape + (-1, ))[..., :-1]  # strip A
         # NOTE: RGB -> BGR would be [:, :, ::-1]
     return im
+
+
+def get_deferred_array_dtype(deferred_array: parse_dm3.DeferredArray) -> numpy.dtype[typing.Any]:
+    """Return the numpy dtype of the items of deferred_array."""
+    typecodes = deferred_array.typecodes
+    return numpy.dtype(structarray_to_np_map[typing.cast(tuple[str, str], typecodes)] if len(typecodes) > 1 else typecodes[0])
 
 
 def platform_independent_char(dtype: typing.Any) -> str:  # ugh dtype
@@ -186,17 +187,17 @@ def load_image(file_path: pathlib.Path) -> DataAndMetadata.DataAndMetadata:
     """
     # read the file through a large buffer, since the parser reads each tag separately.
     with open(file_path, "rb", buffering=8 * 1024 * 1024) as file:
-        return _load_image(file)
+        return _load_image(file, file_path)
 
 
-# parse the tags and read the data from the open file.
-def _load_image(file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
+# parse the tags from the open file, and read the data from the file at file_path.
+def _load_image(file: typing.BinaryIO, file_path: pathlib.Path) -> DataAndMetadata.DataAndMetadata:
     dmtag = parse_dm3.dm_read_header(file)
     dmtag = fix_strings(dmtag)
     # display_keys(dmtag)
     img_index = -1
     image_tags = dmtag['ImageList'][img_index]
-    data = imagedatadict_to_ndarray(image_tags['ImageData'])
+    data = imagedatadict_to_ndarray(image_tags['ImageData'], file_path)
     calibrations = list[tuple[float, float, str]]()
     calibration_tags = image_tags['ImageData'].get('Calibrations', dict())
     for dimension in calibration_tags.get('Dimension', list()):
