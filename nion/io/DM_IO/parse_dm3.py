@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import dataclasses
 import itertools
 import math
 import struct
@@ -130,6 +131,8 @@ def dm_read_header(f: typing.BinaryIO) -> typing.Any:
 
     If outdata is supplied, we write instead of read using the dictionary outdata as a source
     Hopefully dm_write_header(newf, outdata=dm_read_header(f)) copies f to newf
+
+    The Data array of each ImageData group is a DeferredArray, which records where its items are in the file.
     """
     # filesize is sizeondisk - 16. But we have 8 bytes of zero at the end of
     # the file.
@@ -204,7 +207,8 @@ def dm_write_header(f: typing.BinaryIO, file_version: int, outdata: typing.Any) 
         print(f"write_dm_header end {f.tell()}")
 
 
-def dm_read_tag_root(f: typing.BinaryIO) -> typing.Any:
+def dm_read_tag_root(f: typing.BinaryIO, is_image_data: bool = False) -> typing.Any:
+    # read the tags of a group, and defer the items of its Data tag when is_image_data says the group is an ImageData group.
     if verbose:
         print(f"read_dm_tag_root start {f.tell()}")
     is_dict, _open, num_tags = get_from_file(f, ("> b b %c" % size_type))
@@ -213,14 +217,14 @@ def dm_read_tag_root(f: typing.BinaryIO) -> typing.Any:
         new_obj = {}
         for i in range(num_tags):
             pos = f.tell()
-            name, data = dm_read_tag_entry(f)
+            name, data = dm_read_tag_entry(f, is_image_data)
             assert(name is not None)
             new_obj[name] = data
     else:
         new_obj = []
         for i in range(num_tags):
             pos = f.tell()
-            name, data = dm_read_tag_entry(f)
+            name, data = dm_read_tag_entry(f, is_image_data)
             assert(name is None)
             new_obj.append(data)
     if verbose:
@@ -252,7 +256,7 @@ def dm_write_tag_root(f: typing.BinaryIO, outdata: typing.Any) -> None:
         print(f"write_dm_tag_root end {f.tell()}")
 
 
-def dm_read_tag_entry(f: typing.BinaryIO) -> typing.Any:
+def dm_read_tag_entry(f: typing.BinaryIO, is_image_data: bool = False) -> typing.Any:
     if verbose:
         print(f"read_dm_tag_entry start {f.tell()}")
     dtype, name_len = get_from_file(f, "> b H")
@@ -264,7 +268,10 @@ def dm_read_tag_entry(f: typing.BinaryIO) -> typing.Any:
     if version == 4:
         extra_tag_flags = get_from_file(f, ">%c" % size_type)
 
-    if dtype == TAG_TYPE_DATA:
+    if dtype == TAG_TYPE_DATA and is_image_data and name == "Data":
+        # defer the items of the image's data, so that a reader can read them in parts after the tags.
+        return name, dm_read_deferred_tag_data(f)
+    elif dtype == TAG_TYPE_DATA:
         arr = dm_read_tag_data(f)
         if name and hasattr(arr, "__len__") and len(arr) > 0:
             # if we find data which matches this regex we return a
@@ -280,7 +287,7 @@ def dm_read_tag_entry(f: typing.BinaryIO) -> typing.Any:
             print(f"read_dm_tag_entry end {f.tell()}")
         return name, arr
     elif dtype == TAG_TYPE_ARRAY:
-        result = dm_read_tag_root(f)
+        result = dm_read_tag_root(f, name == "ImageData")
         if verbose:
             print(f"read_dm_tag_entry end {f.tell()}")
         return name, result
@@ -334,6 +341,16 @@ def dm_read_tag_data(f: typing.BinaryIO) -> typing.Any:
     if verbose:
         print(f"dm_read_tag_data end {f.tell()}")
     return ret
+
+
+def dm_read_deferred_tag_data(f: typing.BinaryIO) -> DeferredArray:
+    """Return the location of the items of the array in the tag data at the position of f, and move f past the items."""
+    _delim2, header_len, data_type = get_from_file(f, "> 4s {size} {size}".format(size=size_type))
+    assert(_delim2 == str_to_iso8859_bytes("%%%%"))
+    assert data_type == get_dmtype_for_name('array'), f"Deferred tag data must be an array, not type {data_type}"
+    deferred_array, header = dm_read_deferred_array(f)
+    assert(header + 1 == header_len)
+    return deferred_array
 
 
 def dm_write_tag_data(f: typing.BinaryIO, value: typing.Any) -> None:
@@ -756,6 +773,19 @@ class DataChunkWriter:
         f.seek(data_start + math.prod(shape) * itemsize)
 
 
+@dataclasses.dataclass(frozen=True)
+class DeferredArray:
+    """The location of the items of an array in a file, which a reader reads after the tags which describe them.
+
+    offset: int - the position of the first item in the file.
+    typecodes: tuple[str, ...] - the struct character of each field of an item.
+    count: int - the number of items.
+    """
+    offset: int
+    typecodes: tuple[str, ...]
+    count: int
+
+
 # array is TAG_TYPE_ARRAY
 
 
@@ -807,6 +837,23 @@ def dm_read_array(f: typing.BinaryIO) -> typing.Any:
         if verbose:
             print(f"dm_read_array3 end {f.tell()}")
         return ret, array_header
+
+
+def dm_read_deferred_array(f: typing.BinaryIO) -> tuple[DeferredArray, int]:
+    """Return the location of the items of the array at the position of f, and the length of its header, and move f past the items."""
+    array_header = 2  # type, length
+    dtype = get_from_file(f, "> {size}".format(size=size_type))
+    if dtype == get_dmtype_for_name('struct'):
+        types, struct_header = dm_read_struct_types(f)
+        typecodes = [get_structchar_for_dmtype(d) for d in types]
+        header = array_header + struct_header
+    else:
+        typecodes = [get_structchar_for_dmtype(dtype)]
+        header = array_header
+    count = get_from_file(f, "> {size}".format(size=size_type))
+    deferred_array = DeferredArray(f.tell(), tuple(typecodes), count)
+    f.seek(deferred_array.offset + count * struct.calcsize(" ".join(typecodes)))
+    return deferred_array, header
 
 
 def dm_write_array(f: typing.BinaryIO, outdata: typing.Any) -> int:
