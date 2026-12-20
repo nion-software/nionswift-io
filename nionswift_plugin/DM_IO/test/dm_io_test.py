@@ -150,7 +150,11 @@ class DM34Handler:
         self.version: int = version
 
     def load_image(self, b_file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
-        return dm3_image_utils.load_image(b_file)
+        # write the file to disk, since the reader takes a path.
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = pathlib.Path(directory) / f"data.dm{self.version}"
+            file_path.write_bytes(b_file.read())
+            return dm3_image_utils.load_image(file_path)
 
     def save_image(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file: typing.BinaryIO,
                    file_version: int) -> None:
@@ -497,9 +501,8 @@ class TestDMHandlers(unittest.TestCase):
                 del xdata
 
     def disabled_test_specific_file(self) -> None:
-        file_path = "/path/to/test.dm3"
-        with open(file_path, "rb") as f:
-            xdata = dm3_image_utils.load_image(f)
+        file_path = pathlib.Path("/path/to/test.dm3")
+        xdata = dm3_image_utils.load_image(file_path)
         # file_path = "/path/to/test-new.dm3"
         # with open(file_path, "wb") as f:
         #     handler.save_image(xdata, f, 3)

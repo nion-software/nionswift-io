@@ -50,8 +50,7 @@ class DM3IODelegate(object):
         self.io_handler_extensions = ["dm4", "dm3"]
 
     def read_data_and_metadata(self, extension: str, file_path: str) -> DataAndMetadata.DataAndMetadata:
-        with open(file_path, "rb", buffering=8 * 1024 * 1024) as f:
-            return dm3_image_utils.load_image(f)
+        return dm3_image_utils.load_image(pathlib.Path(file_path))
 
     def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
         return extension.lower() in self.io_handler_extensions
