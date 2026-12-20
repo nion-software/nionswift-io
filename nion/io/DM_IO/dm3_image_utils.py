@@ -15,6 +15,7 @@
 import array
 import copy
 import datetime
+import pathlib
 import pprint
 import typing
 
@@ -178,13 +179,18 @@ def fix_strings(d: typing.Any) -> typing.Any:
     else:
         return d
 
-def load_image(file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
+def load_image(file_path: pathlib.Path) -> DataAndMetadata.DataAndMetadata:
+    """Load the image of the DM3 or DM4 file at file_path.
+
+    Returns the data and metadata of our best guess for the most important image in the file.
     """
-    Loads the image from the file-like object or string file.
-    If file is a string, the file is opened and then read.
-    Returns a numpy ndarray of our best guess for the most important image
-    in the file.
-    """
+    # read the file through a large buffer, since the parser reads each tag separately.
+    with open(file_path, "rb", buffering=8 * 1024 * 1024) as file:
+        return _load_image(file)
+
+
+# parse the tags and read the data from the open file.
+def _load_image(file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
     dmtag = parse_dm3.dm_read_header(file)
     dmtag = fix_strings(dmtag)
     # display_keys(dmtag)
