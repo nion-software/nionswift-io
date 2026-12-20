@@ -54,27 +54,16 @@ def _read_image_data(file: h5py.File) -> typing.Tuple[h5py.Dataset, h5py.Group, 
 
 def _convert_data_shape(dataset: h5py.Dataset, image_data: h5py.Group,
                         calibrations: list[Calibration.Calibration], is_sequence: bool, is_spectrum: bool) \
-        -> tuple[_NDArray, list[Calibration.Calibration], DataAndMetadata.DataDescriptor]:
-    """Convert the DM data into the correct shape
+        -> tuple[typing.Sequence[int], tuple[int, int] | None, list[Calibration.Calibration], DataAndMetadata.DataDescriptor]:
+    """Convert the DM shape of the data into the correct shape.
 
-    Returns data, calibrations, DataDescriptor in the converted format.
-    The conditions were derived from the dm3/4 code.
+    Returns the shape of the data, the axes which the data moves, the calibrations and the DataDescriptor in the converted
+    format. The conditions were derived from the dm3/4 code.
     """
-    # The order of DM datasets is reversed from our version so it has to be reshaped.
-    datatype = image_data.attrs.get("DataType", None)
-
     dimensions_group = image_data.get("Dimensions", None)
     dimensions: list[int] = list(dataset.shape)
     if dimensions_group is not None:
         dimensions = [int(dimensions_group.attrs.get(f"[{i}]")) for i in range(len(dimensions_group.attrs))]
-
-    if datatype is None:
-        # TODO export a png image as dm5 from DM to see what the pixel depth is and use that to fallback instead
-        print("WARNING: No datatype found for image data, fallback RGBA.")
-        datatype = 23  # RGBA_UINT8_3_DATA
-
-    data = numpy.ndarray(dataset.shape, dtype=dataset.dtype)
-    dataset.read_direct(data)
 
     # The order of DM datasets is reversed from our version so it has to be reshaped.
     data_shape = dimensions[::-1]
@@ -82,14 +71,13 @@ def _convert_data_shape(dataset: h5py.Dataset, image_data: h5py.Group,
     move_axis: tuple[int, int] | None = None
     collection_dimension_count = 0  # default case for non-collection non-sequence,spectrum or image
     datum_dimension_count = len(data_shape)
-    if data.dtype == numpy.uint8:  # TODO this condition is not tested for
+    if dataset.dtype == numpy.uint8:  # TODO this condition is not tested for
         collection_dimension_count, datum_dimension_count = (0, len(data_shape[:-1]))
     elif len(data_shape) == 3:
         if is_spectrum:
             if data_shape[1] == 1:  # Sequence of spectra or 1d collection of spectra
                 collection_dimension_count, datum_dimension_count = (1, 1)
-                data.squeeze(axis=1)  # Remove the middle one dimension axis
-                data_shape.pop(1)
+                data_shape.pop(1)  # Remove the middle one dimension axis
                 move_axis = (0, 1)
                 calibrations = [calibrations[2], calibrations[0]]
             else:  # 2d Collection of spectra
@@ -110,6 +98,19 @@ def _convert_data_shape(dataset: h5py.Dataset, image_data: h5py.Group,
     else:
         is_sequence = False
 
+    return data_shape, move_axis, calibrations, DataAndMetadata.DataDescriptor(is_sequence, collection_dimension_count, datum_dimension_count)
+
+
+def _read_data(dataset: h5py.Dataset, image_data: h5py.Group, data_shape: typing.Sequence[int], move_axis: tuple[int, int] | None) -> _NDArray:
+    """Read the data of a dataset in the shape and with the moved axes which _convert_data_shape gives, unpacking RGBA pixels."""
+    datatype = image_data.attrs.get("DataType", None)
+    if datatype is None:
+        # TODO export a png image as dm5 from DM to see what the pixel depth is and use that to fallback instead
+        print("WARNING: No datatype found for image data, fallback RGBA.")
+        datatype = 23  # RGBA_UINT8_3_DATA
+
+    data = numpy.ndarray(dataset.shape, dtype=dataset.dtype)
+    dataset.read_direct(data)
     data = data.reshape(tuple(data_shape))
     if move_axis is not None:
         data = numpy.moveaxis(data, move_axis[0], move_axis[1])
@@ -121,7 +122,7 @@ def _convert_data_shape(dataset: h5py.Dataset, image_data: h5py.Group,
         uint8_data = uint8_data.reshape(data.shape + (-1,))  # Pack the new 4 uint8s into an array of the original shape. [R,G,B,A,R,G,B,A] -> [[R,G,B,A],[R,G,B,A]]
         data = uint8_data[..., :-1]  # Remove the alpha from each pixel. [[R,G,B,A],[R,G,B,A]] -> [[R,G,B],[R,G,B]]
 
-    return data, calibrations, DataAndMetadata.DataDescriptor(is_sequence, collection_dimension_count, datum_dimension_count)
+    return data
 
 
 @dataclasses.dataclass
@@ -188,7 +189,8 @@ def load_image(b_file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
 
         if file.get(f"ImageList/[{image_ref}]/ImageTags") is None:  # Handle no metadata for image
             print(f"WARNING: {file.filename} is missing the ImageTags. Loaded without, but this may produce unexpected results.")
-            data, dimensional_calibrations, data_descriptor = _convert_data_shape(dataset, image_data, dimensional_calibrations, False, False)
+            data_shape, move_axis, dimensional_calibrations, data_descriptor = _convert_data_shape(dataset, image_data, dimensional_calibrations, False, False)
+            data = _read_data(dataset, image_data, data_shape, move_axis)
             return DataAndMetadata.new_data_and_metadata(data, intensity_calibration=intensity_calibration, dimensional_calibrations=dimensional_calibrations)
 
         unread_dm_metadata_dict = DM5Utils.convert_group_to_dict(file)
@@ -208,7 +210,8 @@ def load_image(b_file: typing.BinaryIO) -> DataAndMetadata.DataAndMetadata:
         is_spectrum = DM5Utils.get_from_nested_dict(meta_data_attrs, ['Format'], '').lower() in ("spectrum", "spectrum image")
         is_sequence = DM5Utils.get_from_nested_dict(meta_data_attrs, ['IsSequence', "__data__"], False)
 
-        data, dimensional_calibrations, data_descriptor = _convert_data_shape(dataset, image_data, dimensional_calibrations, is_sequence, is_spectrum)
+        data_shape, move_axis, dimensional_calibrations, data_descriptor = _convert_data_shape(dataset, image_data, dimensional_calibrations, is_sequence, is_spectrum)
+        data = _read_data(dataset, image_data, data_shape, move_axis)
         timeinfo = _read_datetime(image_tags)
         properties = _read_metadata(image_tags, meta_data_attrs, unread_dm_metadata_dict)
 
