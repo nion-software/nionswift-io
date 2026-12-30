@@ -125,6 +125,20 @@ class TestTIFFIOClass(unittest.TestCase):
             self.assertEqual(xdata_w.is_sequence, xdata_r.is_sequence)
             self.assertEqual(xdata_w.collection_dimension_count, xdata_r.collection_dimension_count)
 
+    def test_imagej_exports_2d_collection_scales_on_their_axes(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        # leave out the Nion metadata so that the reader takes the scales from the TIFF resolution.
+        io_delegate._include_nion_metadata = False
+        calibrations = [Calibration.Calibration(scale=2.0, units="um"), Calibration.Calibration(scale=3.0, units="nm"), Calibration.Calibration()]
+        xdata = DataAndMetadata.new_data_and_metadata(numpy.zeros((4, 5, 8), numpy.float32), dimensional_calibrations=calibrations, data_descriptor=DataAndMetadata.DataDescriptor(False, 2, 1))
+        b = io.BytesIO()
+        io_delegate.write_data_and_metadata_stream(xdata, b)
+        b.seek(0)
+        dimensional_calibrations = io_delegate.read_data_and_metadata_from_stream(b).dimensional_calibrations
+        self.assertEqual([2.0, 3.0], [calibration.scale for calibration in dimensional_calibrations[:2]])
+        # the export stores one unit, the unit of the x-axis.
+        self.assertEqual("nm", dimensional_calibrations[1].units)
+
     def test_imagej_writes_reads_rgb_and_rgba_stored_in_hdf5_roundtrip(self) -> None:
         io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
         with tempfile.TemporaryDirectory() as directory, h5py.File(pathlib.Path(directory) / "data.h5", "w") as f:

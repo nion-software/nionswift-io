@@ -442,17 +442,18 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
                     # if we have only one collection dimension make it the x-axis
                     tifffile_shape[4] = data_shape[0]
 
-                # use collection x-calibration as x-calibration in tif
-                resolution_ = [1 / calibrations[0].scale, 1.0] if calibrations[0].scale != 0 else [1.0, 1.0]
+                # use collection x-calibration, the last collection axis, as x-calibration in tif
+                x_calibration = calibrations[data_and_metadata.collection_dimension_count - 1]
+                resolution_ = [1 / x_calibration.scale, 1.0] if x_calibration.scale != 0 else [1.0, 1.0]
                 # use x-unit in tif (unfortunately there is no way to save separate units for x- and y)
-                unit = calibrations[0].units
+                unit = x_calibration.units
                 # if data is a 2d-collection, also fill y-axis of tif
                 if data_and_metadata.collection_dimension_count == 2:
                     # for a 2d collection, the x-axis is the second axis
                     tifffile_shape[4] = data_shape[1]
                     tifffile_shape[3] = data_shape[0]
                     # add collection y-calibration as y-calibration in tif
-                    resolution_[1] = 1 / calibrations[1].scale if calibrations[1].scale != 0 else 1.0
+                    resolution_[1] = 1 / calibrations[0].scale if calibrations[0].scale != 0 else 1.0
                 # for data x-axis use tif "channel" axis
                 tifffile_shape[2] = data_shape[-1]
                 # if data is 2d, put y-axis in tif z-axis (there is no better option unfortunately)
