@@ -32,7 +32,7 @@ class DM5IODelegate:
         # read the data through a view, which Swift imports in parts.
         return DM5IOHandler.load_image(pathlib.Path(file_path))
 
-    def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
+    def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
         return extension.lower() in self.io_handler_extensions
 
     def write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file_path_str: str, extension: str) -> None:
@@ -53,7 +53,7 @@ class DM3IODelegate(object):
         # read the data through a view, which Swift imports in parts.
         return dm3_image_utils.load_image(pathlib.Path(file_path))
 
-    def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
+    def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
         return extension.lower() in self.io_handler_extensions
 
     def write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file_path_str: str, extension: str) -> None:

@@ -343,12 +343,12 @@ class TIFFIODelegate_Baseline(TIFFIODelegateBase):
         self.io_handler_id = "tiff-io-handler-baseline"
         self.io_handler_name = _("TIFF Files (Baseline)")
 
-    def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
-        if data_and_metadata.is_sequence:
+    def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
+        if data_metadata.is_sequence:
             return False
-        if data_and_metadata.collection_dimension_count == 2 and data_and_metadata.datum_dimension_count == 0:
+        if data_metadata.collection_dimension_count == 2 and data_metadata.datum_dimension_count == 0:
             return True
-        if data_and_metadata.collection_dimension_count == 0 and data_and_metadata.datum_dimension_count == 2:
+        if data_metadata.collection_dimension_count == 0 and data_metadata.datum_dimension_count == 2:
             return True
         return False
 
@@ -389,9 +389,8 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
         # we restore the data correcty even without the Swift metadata.
         self._include_nion_metadata = True
 
-    def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
-        # return data_and_metadata.is_data_2d or data_and_metadata.is_data_1d or data_and_metadata.is_data_3d
-        return len(data_and_metadata.data_shape) < 5
+    def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
+        return len(data_metadata.data_shape) < 5
 
     # Nion Swift adds the provenance to the metadata which it passes to this method. the data item doesn't have it.
     def write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file_path: str, extension: str) -> None:
