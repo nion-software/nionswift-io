@@ -11,6 +11,7 @@
 
 # standard libraries
 import datetime
+import fractions
 import gettext
 import io
 import json
@@ -58,6 +59,21 @@ def decode_metadata(text: str) -> dict[str, typing.Any]:
     """Return the metadata which encode_metadata encoded as the text."""
     # typing.Any and dict, since the metadata is free-form and is read from JSON.
     return typing.cast(dict[str, typing.Any], json.loads(urllib.parse.unquote(text)))
+
+
+def resolution_rational(resolution: float) -> tuple[int, int]:
+    """Return the numerator and denominator of the TIFF rational closest to the magnitude of the resolution.
+
+    TIFF stores a resolution as a ratio of unsigned 32 bit integers, so a resolution larger than 2**32 - 1 is given as 2**32 - 1.
+    Older versions of tifffile limit the denominator to 1000000, which overflows the numerator of a large resolution, so this function
+    computes the rational itself.
+    """
+    largest = 2**32 - 1
+    magnitude = min(abs(resolution), largest)
+    # keep both the numerator and the denominator within 32 bits.
+    fraction = fractions.Fraction(magnitude).limit_denominator(int(largest / magnitude) if magnitude > 1 else largest)
+    # tuple, since tifffile takes each rational as a tuple of two integers.
+    return fraction.numerator, fraction.denominator
 
 
 class TIFFIODelegateBase:
@@ -435,7 +451,6 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
                 tifffile_shape[-1] = 4
                 last_data_axis = -2
 
-            resolution: tuple[float | tuple[int, int], float | tuple[int, int]] | None = None
             if data_and_metadata.collection_dimension_count > 0:
                 # if data is a collection, put collection axis in x-and y of tif
                 if data_and_metadata.collection_dimension_count == 1:
@@ -484,26 +499,8 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
                 if data_and_metadata.datum_dimension_count == 2:
                     data = numpy.moveaxis(data, last_data_axis, 0)
 
-            # make sure "resolution" is always a 2-tuple
-            if resolution is not None and len(resolution) < 2:
-                resolution += (1, )
-
-            # patch "resolution" such that it does not lead to an OverflowError when saving with tifffile.py. The
-            # resolution in tif is saved as ratio of two unsigned 32 bit integers. Tifffile.py creates the integer
-            # ratio with a maximum denominator of 1e6, which means that for resolutions > 2**32-1/1e6 = 4294.967295
-            # there is a risk of getting an OverflowError when trying to save the integer ratio with 32 bit precision.
-            # We also have to make the numbers in "resolution" positive.
-            if (numpy.array(resolution) < 0).any():
-                resolution = tuple(numpy.abs(numpy.array(resolution)))
-
-            if (numpy.array(resolution) > (2**32-1)/1e6).any():
-                patched_resolution = numpy.array(resolution)
-                possible_numbers = (2**32-1)/(1e6-numpy.arange(1e6))
-                if isinstance(resolution[0], float) and resolution[0] > (2**32-1)/1e6:
-                    patched_resolution[0] = possible_numbers[numpy.argmin(numpy.abs(possible_numbers-resolution[0]))]
-                if isinstance(resolution[1], float) and resolution[1] > (2**32-1)/1e6:
-                    patched_resolution[1] = possible_numbers[numpy.argmin(numpy.abs(possible_numbers-resolution[1]))]
-                resolution = tuple(patched_resolution)
+            # give tifffile the resolution as the rationals which TIFF stores.
+            tiff_resolution = resolution_rational(resolution[0]), resolution_rational(resolution[1])
 
             # add unit to tif tags
             if unit is not None:
@@ -515,9 +512,9 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
             if not data.dtype in [numpy.float32, numpy.uint8, numpy.uint16]:
                 data = data.astype(numpy.float32)
             try:
-                tifffile.imwrite(stream, data, resolution=resolution, imagej=True, metadata=tifffile_metadata, software='Nion Swift')
+                tifffile.imwrite(stream, data, resolution=tiff_resolution, imagej=True, metadata=tifffile_metadata, software='Nion Swift')
             except Exception as detail:
-                tifffile.imwrite(stream, data, resolution=resolution, metadata=tifffile_metadata)
+                tifffile.imwrite(stream, data, resolution=tiff_resolution, metadata=tifffile_metadata)
                 logging.warn('Could not save metadata in tiff. Reason: ' + str(detail))
 
     def __extract_data_element_dict_from_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata) -> dict[str, typing.Any]:

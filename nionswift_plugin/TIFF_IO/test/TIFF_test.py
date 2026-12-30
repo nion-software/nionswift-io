@@ -173,6 +173,17 @@ class TestTIFFIOClass(unittest.TestCase):
         b.seek(0)
         self.assertEqual([2.0, 2.0], [calibration.scale for calibration in io_delegate.read_data_and_metadata_from_stream(b).dimensional_calibrations])
 
+    def test_imagej_exports_small_scale_accurately(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        # leave out the Nion metadata, which restores the calibrations, so that the scale is read from the TIFF resolution.
+        io_delegate._include_nion_metadata = False
+        calibrations = [Calibration.Calibration(scale=1.234e-9, units="m"), Calibration.Calibration(scale=1.234e-9, units="m")]
+        b = io.BytesIO()
+        io_delegate.write_data_and_metadata_stream(DataAndMetadata.new_data_and_metadata(numpy.zeros((16, 16), numpy.float32), dimensional_calibrations=calibrations), b)
+        b.seek(0)
+        for calibration in io_delegate.read_data_and_metadata_from_stream(b).dimensional_calibrations:
+            self.assertAlmostEqual(1.234e-9, calibration.scale, delta=1e-18)
+
     def test_imagej_exports_scale_too_small_for_tiff(self) -> None:
         io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
         # leave out the Nion metadata, which restores the calibrations, so that the scale is read from the TIFF resolution.
