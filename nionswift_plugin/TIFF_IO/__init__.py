@@ -494,7 +494,7 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
             # there is a risk of getting an OverflowError when trying to save the integer ratio with 32 bit precision.
             # We also have to make the numbers in "resolution" positive.
             if (numpy.array(resolution) < 0).any():
-                resolution = tuple(numpy.abs(resolution))
+                resolution = tuple(numpy.abs(numpy.array(resolution)))
 
             if (numpy.array(resolution) > (2**32-1)/1e6).any():
                 patched_resolution = numpy.array(resolution)
