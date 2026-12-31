@@ -117,6 +117,11 @@ class TestTIFFIOClass(unittest.TestCase):
         self.assertEqual(xdata_w.data_descriptor, xdata_r.data_descriptor)
         self.assertTrue(numpy.array_equal(data, xdata_r.data))
 
+    def test_imagej_refuses_sequence_of_spectrum_images(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        sequence_of_spectrum_images = DataAndMetadata.new_data_and_metadata(numpy.zeros((3, 4, 5, 8), numpy.float32), data_descriptor=DataAndMetadata.DataDescriptor(True, 2, 1))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(sequence_of_spectrum_images.data_metadata, "tif"))
+
     def test_imagej_writes_reads_2d_collection_1d_data_roundtrip(self) -> None:
         api = API()
         io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(api)

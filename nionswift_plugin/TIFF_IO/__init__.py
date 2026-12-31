@@ -393,6 +393,9 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
         # the ImageJ format has no complex pixel type.
         if data_metadata.is_data_complex_type:
             return False
+        # the export fails on a sequence of collections of 1D or 2D data.
+        if data_metadata.is_sequence and data_metadata.collection_dimension_count > 0 and data_metadata.datum_dimension_count > 0:
+            return False
         return len(data_metadata.data_shape) < 5
 
     # Nion Swift adds the provenance to the metadata which it passes to this method. the data item doesn't have it.
@@ -416,7 +419,6 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
 
         if data is not None:
             data_shape = data.shape
-            # TODO: support data that is a sequence AND a collection
 
             # create shape that is used for tif so that array is interpreted correctly by imagej
             tifffile_shape = numpy.ones(6, dtype=int)
