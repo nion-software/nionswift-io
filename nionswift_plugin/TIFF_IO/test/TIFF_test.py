@@ -39,11 +39,17 @@ class TestTIFFIOClass(unittest.TestCase):
         for t in (numpy.int16, numpy.uint16, numpy.int32, numpy.uint32, numpy.int64, numpy.uint64, numpy.float32, numpy.float64):
             b = io.BytesIO()
             xdata_w = DataAndMetadata.new_data_and_metadata(numpy.zeros((16, 16), dtype=t))
+            self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
             io_delegate.write_data_and_metadata_stream(xdata_w, b)
             b.seek(0)
             xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
             self.assertEqual(xdata_w.data_shape, xdata_r.data_shape)
             self.assertIn(xdata_r.data.dtype, (numpy.uint16, numpy.float32))
+
+    def test_imagej_refuses_complex_data(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        fourier_transform = DataAndMetadata.new_data_and_metadata(numpy.zeros((16, 16), numpy.complex64))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(fourier_transform.data_metadata, "tif"))
 
     def test_imagej_writes_reads_1d_data_roundtrip(self) -> None:
         api = API()
@@ -54,6 +60,7 @@ class TestTIFFIOClass(unittest.TestCase):
             data_descriptor = api.create_data_descriptor(False, 0, 1)
             xdata_w = api.create_data_and_metadata(data, data_descriptor=data_descriptor)
             b = io.BytesIO()
+            self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
             io_delegate.write_data_and_metadata_stream(xdata_w, b)
             b.seek(0)
             xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
@@ -70,6 +77,7 @@ class TestTIFFIOClass(unittest.TestCase):
             data_descriptor = api.create_data_descriptor(False, 0, 2)
             xdata_w = api.create_data_and_metadata(data, data_descriptor=data_descriptor)
             b = io.BytesIO()
+            self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
             io_delegate.write_data_and_metadata_stream(xdata_w, b)
             b.seek(0)
             xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
@@ -86,12 +94,33 @@ class TestTIFFIOClass(unittest.TestCase):
             data_descriptor = api.create_data_descriptor(True, 0, 2)
             xdata_w = api.create_data_and_metadata(data, data_descriptor=data_descriptor)
             b = io.BytesIO()
+            self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
             io_delegate.write_data_and_metadata_stream(xdata_w, b)
             b.seek(0)
             xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
             self.assertEqual(xdata_w.data_shape, xdata_r.data_shape)
             self.assertEqual(xdata_w.is_sequence, xdata_r.is_sequence)
             self.assertEqual(xdata_w.collection_dimension_count, xdata_r.collection_dimension_count)
+
+    def test_imagej_writes_reads_sequence_2d_collection_0d_data_roundtrip(self) -> None:
+        api = API()
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(api)
+        # the export puts the sequence axis of a 2D collection of scalars on the ImageJ y-axis, so only the Nion metadata restores the data descriptor.
+        data = numpy.arange(60, dtype=numpy.float32).reshape(3, 4, 5)
+        data_descriptor = api.create_data_descriptor(True, 2, 0)
+        xdata_w = api.create_data_and_metadata(data, data_descriptor=data_descriptor)
+        self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
+        b = io.BytesIO()
+        io_delegate.write_data_and_metadata_stream(xdata_w, b)
+        b.seek(0)
+        xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
+        self.assertEqual(xdata_w.data_descriptor, xdata_r.data_descriptor)
+        self.assertTrue(numpy.array_equal(data, xdata_r.data))
+
+    def test_imagej_refuses_sequence_of_spectrum_images(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        sequence_of_spectrum_images = DataAndMetadata.new_data_and_metadata(numpy.zeros((3, 4, 5, 8), numpy.float32), data_descriptor=DataAndMetadata.DataDescriptor(True, 2, 1))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(sequence_of_spectrum_images.data_metadata, "tif"))
 
     def test_imagej_writes_reads_2d_collection_1d_data_roundtrip(self) -> None:
         api = API()
@@ -102,12 +131,20 @@ class TestTIFFIOClass(unittest.TestCase):
             data_descriptor = api.create_data_descriptor(False, 2, 1)
             xdata_w = api.create_data_and_metadata(data, data_descriptor=data_descriptor)
             b = io.BytesIO()
+            self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
             io_delegate.write_data_and_metadata_stream(xdata_w, b)
             b.seek(0)
             xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
             self.assertEqual(xdata_w.data_shape, xdata_r.data_shape)
             self.assertEqual(xdata_w.is_sequence, xdata_r.is_sequence)
             self.assertEqual(xdata_w.collection_dimension_count, xdata_r.collection_dimension_count)
+
+    def test_imagej_refuses_sequence_or_collection_of_scalars(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        sequence_of_scalars = DataAndMetadata.new_data_and_metadata(numpy.zeros((4,), numpy.float32), data_descriptor=DataAndMetadata.DataDescriptor(True, 0, 0))
+        collection_of_scalars = DataAndMetadata.new_data_and_metadata(numpy.zeros((4, 5), numpy.float32), data_descriptor=DataAndMetadata.DataDescriptor(False, 2, 0))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(sequence_of_scalars.data_metadata, "tif"))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(collection_of_scalars.data_metadata, "tif"))
 
     def test_imagej_writes_reads_2d_collection_2d_data_roundtrip(self) -> None:
         api = API()
@@ -118,6 +155,7 @@ class TestTIFFIOClass(unittest.TestCase):
             data_descriptor = api.create_data_descriptor(False, 2, 2)
             xdata_w = api.create_data_and_metadata(data, data_descriptor=data_descriptor)
             b = io.BytesIO()
+            self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
             io_delegate.write_data_and_metadata_stream(xdata_w, b)
             b.seek(0)
             xdata_r = io_delegate.read_data_and_metadata_from_stream(b)
@@ -135,6 +173,7 @@ class TestTIFFIOClass(unittest.TestCase):
                 dataset = f.create_dataset(f"data{channel_count}", data=d)
                 b = io.BytesIO()
                 xdata_w = DataAndMetadata.new_data_and_metadata(dataset, data_descriptor=DataAndMetadata.DataDescriptor(False, 0, 2))
+                self.assertTrue(io_delegate.can_write_data_and_metadata(xdata_w.data_metadata, "tif"))
                 io_delegate.write_data_and_metadata_stream(xdata_w, b)
                 b.seek(0)
                 xdata_r = io_delegate.read_data_and_metadata_from_stream(b)

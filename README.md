@@ -70,7 +70,7 @@ class IODelegate(object):
             # does not actually read file, just generates a 100x100 random array.
             return DataAndMetadata.new_data_and_metadata(numpy.random.randn(100, 100))
 
-    def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
+    def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
         return extension.lower() in self.io_handler_extensions
 
     def write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file_path_str: str, extension: str) -> None:

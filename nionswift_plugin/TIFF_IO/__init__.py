@@ -5,7 +5,7 @@
     It will also read non-imagej tiffs, but the correct handling and shaping of multidimensional data is limited to
     files created with imagej or files that were exported with Nion Swift.
     Files exported with Nion Swift will keep their metadata when exported. This metadata will also be restored on re-import.
-    Currently the support is limited to greyscale/rgb(a) data of 1 to 4 dimensions.
+    Currently the export is limited to greyscale/rgb(a) data which TIFFIODelegate_ImageJ.can_write_data_and_metadata accepts.
 
 """
 
@@ -343,12 +343,12 @@ class TIFFIODelegate_Baseline(TIFFIODelegateBase):
         self.io_handler_id = "tiff-io-handler-baseline"
         self.io_handler_name = _("TIFF Files (Baseline)")
 
-    def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
-        if data_and_metadata.is_sequence:
+    def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
+        if data_metadata.is_sequence:
             return False
-        if data_and_metadata.collection_dimension_count == 2 and data_and_metadata.datum_dimension_count == 0:
+        if data_metadata.collection_dimension_count == 2 and data_metadata.datum_dimension_count == 0:
             return True
-        if data_and_metadata.collection_dimension_count == 0 and data_and_metadata.datum_dimension_count == 2:
+        if data_metadata.collection_dimension_count == 0 and data_metadata.datum_dimension_count == 2:
             return True
         return False
 
@@ -389,9 +389,17 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
         # we restore the data correcty even without the Swift metadata.
         self._include_nion_metadata = True
 
-    def can_write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, extension: str) -> bool:
-        # return data_and_metadata.is_data_2d or data_and_metadata.is_data_1d or data_and_metadata.is_data_3d
-        return len(data_and_metadata.data_shape) < 5
+    def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
+        # the ImageJ format has no complex pixel type.
+        if data_metadata.is_data_complex_type:
+            return False
+        # the export fails on a sequence of collections of 1D or 2D data.
+        if data_metadata.is_sequence and data_metadata.collection_dimension_count > 0 and data_metadata.datum_dimension_count > 0:
+            return False
+        # the export fails when each datum is a scalar, unless the data is a sequence of collections.
+        if data_metadata.datum_dimension_count == 0 and not (data_metadata.is_sequence and data_metadata.collection_dimension_count > 0):
+            return False
+        return len(data_metadata.data_shape) < 5
 
     # Nion Swift adds the provenance to the metadata which it passes to this method. the data item doesn't have it.
     def write_data_and_metadata(self, data_and_metadata: DataAndMetadata.DataAndMetadata, file_path: str, extension: str) -> None:
@@ -414,7 +422,6 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
 
         if data is not None:
             data_shape = data.shape
-            # TODO: support data that is a sequence AND a collection
 
             # create shape that is used for tif so that array is interpreted correctly by imagej
             tifffile_shape = numpy.ones(6, dtype=int)
