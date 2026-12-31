@@ -139,6 +139,13 @@ class TestTIFFIOClass(unittest.TestCase):
             self.assertEqual(xdata_w.is_sequence, xdata_r.is_sequence)
             self.assertEqual(xdata_w.collection_dimension_count, xdata_r.collection_dimension_count)
 
+    def test_imagej_refuses_sequence_or_collection_of_scalars(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        sequence_of_scalars = DataAndMetadata.new_data_and_metadata(numpy.zeros((4,), numpy.float32), data_descriptor=DataAndMetadata.DataDescriptor(True, 0, 0))
+        collection_of_scalars = DataAndMetadata.new_data_and_metadata(numpy.zeros((4, 5), numpy.float32), data_descriptor=DataAndMetadata.DataDescriptor(False, 2, 0))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(sequence_of_scalars.data_metadata, "tif"))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(collection_of_scalars.data_metadata, "tif"))
+
     def test_imagej_writes_reads_2d_collection_2d_data_roundtrip(self) -> None:
         api = API()
         io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(api)

@@ -396,6 +396,9 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
         # the export fails on a sequence of collections of 1D or 2D data.
         if data_metadata.is_sequence and data_metadata.collection_dimension_count > 0 and data_metadata.datum_dimension_count > 0:
             return False
+        # the export fails when each datum is a scalar, unless the data is a sequence of collections.
+        if data_metadata.datum_dimension_count == 0 and not (data_metadata.is_sequence and data_metadata.collection_dimension_count > 0):
+            return False
         return len(data_metadata.data_shape) < 5
 
     # Nion Swift adds the provenance to the metadata which it passes to this method. the data item doesn't have it.
