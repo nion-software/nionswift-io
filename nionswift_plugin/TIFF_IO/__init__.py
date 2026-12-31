@@ -5,7 +5,7 @@
     It will also read non-imagej tiffs, but the correct handling and shaping of multidimensional data is limited to
     files created with imagej or files that were exported with Nion Swift.
     Files exported with Nion Swift will keep their metadata when exported. This metadata will also be restored on re-import.
-    Currently the support is limited to greyscale/rgb(a) data of 1 to 4 dimensions.
+    Currently the export is limited to greyscale/rgb(a) data which TIFFIODelegate_ImageJ.can_write_data_and_metadata accepts.
 
 """
 
@@ -390,6 +390,9 @@ class TIFFIODelegate_ImageJ(TIFFIODelegateBase):
         self._include_nion_metadata = True
 
     def can_write_data_and_metadata(self, data_metadata: DataAndMetadata.DataMetadata, extension: str) -> bool:
+        # the ImageJ format has no complex pixel type.
+        if data_metadata.is_data_complex_type:
+            return False
         return len(data_metadata.data_shape) < 5
 
     # Nion Swift adds the provenance to the metadata which it passes to this method. the data item doesn't have it.

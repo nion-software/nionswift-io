@@ -46,6 +46,11 @@ class TestTIFFIOClass(unittest.TestCase):
             self.assertEqual(xdata_w.data_shape, xdata_r.data_shape)
             self.assertIn(xdata_r.data.dtype, (numpy.uint16, numpy.float32))
 
+    def test_imagej_refuses_complex_data(self) -> None:
+        io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(API())
+        fourier_transform = DataAndMetadata.new_data_and_metadata(numpy.zeros((16, 16), numpy.complex64))
+        self.assertFalse(io_delegate.can_write_data_and_metadata(fourier_transform.data_metadata, "tif"))
+
     def test_imagej_writes_reads_1d_data_roundtrip(self) -> None:
         api = API()
         io_delegate = TIFF_IO.TIFFIODelegate_ImageJ(api)
